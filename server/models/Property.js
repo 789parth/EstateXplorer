@@ -106,7 +106,6 @@ const propertySchema = new mongoose.Schema(
     allowAgentAcquisition: {
       type: Boolean,
       default: false,
-      index: true,
     },
     // Enterprise Channel Partner Network Configuration (synchronized)
     networkEnabled: {
@@ -144,13 +143,11 @@ const propertySchema = new mongoose.Schema(
       type: String,
       enum: ['in_inventory', 'open_for_agent', 'published_with_agent', 'published_direct'],
       default: 'in_inventory',
-      index: true,
     },
     assignedAgent: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
-      index: true,
     },
     agentAssignmentOpenedAt: {
       type: Date,
@@ -212,7 +209,6 @@ propertySchema.index({ type: 1, isActive: 1 });
 propertySchema.index({ bhk: 1, isActive: 1 });
 propertySchema.index({ status: 1, isActive: 1 });
 propertySchema.index({ purpose: 1, isActive: 1 });
-propertySchema.index({ publishingStatus: 1, isActive: 1 });
 propertySchema.index({ publishingStatus: 1, isActive: 1, createdAt: -1 });
 propertySchema.index({ publishingStatus: 1, isActive: 1, category: 1, createdAt: -1 });
 propertySchema.index({ publishingStatus: 1, isActive: 1, isFeatured: -1, createdAt: -1 });

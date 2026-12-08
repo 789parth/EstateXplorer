@@ -4,6 +4,7 @@ const { BUILT_IN_ALLOWLIST_DOMAINS } = require('./security/securityListService')
 
 // In-memory cache for legacy API compatibility: domain -> { isDisposable, reason, expiresAt }
 const domainCache = new Map();
+const MAX_DOMAIN_CACHE_SIZE = 5000;
 
 /**
  * Checks whether an email address uses a temporary / disposable domain,
@@ -56,8 +57,13 @@ async function isDisposableEmail(email, context = {}) {
   const isDisposable = evaluation.decision === 'BLOCK' || evaluation.isDisposable;
   const reason = evaluation.reasonCode || (isDisposable ? 'disposable_domain' : 'valid_domain');
 
-  // Cache domain resolution
+  // Cache domain resolution with bounded LRU eviction
   const cacheTtlMs = parseInt(process.env.DISPOSABLE_EMAIL_CACHE_TTL, 10) || 3600000;
+  if (domainCache.has(norm.domain)) {
+    domainCache.delete(norm.domain);
+  } else if (domainCache.size >= MAX_DOMAIN_CACHE_SIZE) {
+    domainCache.delete(domainCache.keys().next().value);
+  }
   domainCache.set(norm.domain, {
     isDisposable,
     reason,

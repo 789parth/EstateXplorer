@@ -11,7 +11,6 @@ const notificationLogSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      index: true,
     },
     recipientName: {
       type: String,
@@ -54,7 +53,6 @@ const notificationLogSchema = new mongoose.Schema(
       type: String,
       enum: ['QUEUED', 'DELIVERED', 'FAILED', 'SIMULATED'],
       default: 'DELIVERED',
-      index: true,
     },
     errorDetails: {
       type: String,
@@ -80,6 +78,7 @@ const notificationLogSchema = new mongoose.Schema(
 
 notificationLogSchema.index({ recipientPhone: 1, createdAt: -1 });
 notificationLogSchema.index({ recipient: 1, createdAt: -1 });
+notificationLogSchema.index({ recipient: 1, isRead: 1 });
 notificationLogSchema.index({ status: 1, createdAt: -1 });
 
 // Automatic GDPR data retention cleanup after 90 days

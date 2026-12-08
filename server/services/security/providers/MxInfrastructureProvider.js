@@ -122,51 +122,61 @@ class MxInfrastructureProvider extends BaseEmailRiskProvider {
       if (isDisposable) break;
     }
 
-    // 2. Reverse DNS (PTR) inspection of MX IP addresses
+    // 2. Reverse DNS (PTR) inspection of MX IP addresses (parallelized per stage)
     // This dynamically intercepts custom disposable domains (e.g. mail.olipii.com pointing to forward3.mail.temp-mail.io)
     // without needing their front-end domain to be in any static blacklist.
     if (!isDisposable && hostnames.length > 0) {
-      const withTimeout = (promise, ms = 800) =>
-        Promise.race([
-          promise,
-          new Promise((_, reject) => setTimeout(() => reject(new Error('dns_timeout')), ms)),
+      const withTimeout = (promise, ms = 800) => {
+        let timer;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('dns_timeout')), ms);
+        });
+        return Promise.race([
+          promise.finally(() => clearTimeout(timer)),
+          timeoutPromise,
         ]);
+      };
 
-      for (const host of hostnames.slice(0, 3)) {
-        try {
-          const ips = await withTimeout(dns.resolve4(host), 800);
-          for (const ip of (ips || []).slice(0, 2)) {
-            try {
-              const ptrs = await withTimeout(dns.reverse(ip), 800);
-              for (const ptr of (ptrs || [])) {
-                const ptrLower = (ptr || '').toLowerCase().trim();
-                for (const sig of KNOWN_DISPOSABLE_MX_SIGNATURES) {
-                  if (ptrLower === sig || ptrLower.endsWith(`.${sig}`) || ptrLower.includes(sig)) {
-                    isDisposable = true;
-                    matchedExchanger = `ptr_${ptrLower}`;
-                    break;
-                  }
-                }
-                if (isDisposable) break;
+      const ipSettled = await Promise.allSettled(
+        hostnames.slice(0, 3).map((host) => withTimeout(dns.resolve4(host), 800))
+      );
+      const candidateIps = [];
+      for (const res of ipSettled) {
+        if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+          for (const ip of res.value.slice(0, 2)) {
+            candidateIps.push(ip);
+          }
+        }
+      }
 
-                for (const pattern of DISPOSABLE_PTR_PATTERNS) {
-                  if (pattern.test(ptrLower)) {
-                    isDisposable = true;
-                    matchedExchanger = `ptr_${ptrLower}`;
-                    break;
-                  }
-                }
-                if (isDisposable) break;
+      if (candidateIps.length > 0) {
+        const ptrSettled = await Promise.allSettled(
+          candidateIps.map((ip) => withTimeout(dns.reverse(ip), 800))
+        );
+        for (const res of ptrSettled) {
+          if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
+          for (const ptr of res.value) {
+            const ptrLower = (ptr || '').toLowerCase().trim();
+            for (const sig of KNOWN_DISPOSABLE_MX_SIGNATURES) {
+              if (ptrLower === sig || ptrLower.endsWith(`.${sig}`) || ptrLower.includes(sig)) {
+                isDisposable = true;
+                matchedExchanger = `ptr_${ptrLower}`;
+                break;
               }
-            } catch {
-              // Ignore reverse DNS lookup failures / timeouts
+            }
+            if (isDisposable) break;
+
+            for (const pattern of DISPOSABLE_PTR_PATTERNS) {
+              if (pattern.test(ptrLower)) {
+                isDisposable = true;
+                matchedExchanger = `ptr_${ptrLower}`;
+                break;
+              }
             }
             if (isDisposable) break;
           }
-        } catch {
-          // Ignore IP resolve failures / timeouts
+          if (isDisposable) break;
         }
-        if (isDisposable) break;
       }
     }
 

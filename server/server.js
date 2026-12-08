@@ -23,11 +23,30 @@ agentAssignmentExpirationJob.startScheduler();
 
 // Create HTTP server and attach Socket.io for real-time events (Spec §7, §41)
 const httpServer = http.createServer(app);
+httpServer.keepAliveTimeout = 65000;
+httpServer.headersTimeout = 66000;
 initSocket(httpServer);
 
 httpServer.listen(PORT, () => {
   console.log(`EstateXplorer Server running on port ${PORT}`);
 });
+
+const shutdown = (signal) => {
+  console.log(`${signal} received: shutting down gracefully...`);
+  threatIntelligenceSyncJob.stopScheduler();
+  httpServer.close(async () => {
+    try {
+      const mongoose = require('mongoose');
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.connection.close();
+      }
+    } catch (e) {}
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 process.on('unhandledRejection', (err) => {
   console.error('Unhandled Rejection Error:', err?.message || err);

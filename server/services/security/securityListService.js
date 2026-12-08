@@ -43,47 +43,56 @@ const memoryBlocklistHashes = new Set();
 const memoryBlocklistIPs = new Set();
 
 let lastSyncedAt = 0;
+let syncPromise = null;
 const SYNC_INTERVAL_MS = 60000; // sync from MongoDB every 60s
 
 /**
  * Synchronizes active list rules from MongoDB into fast memory Sets.
+ * Deduplicates concurrent callers via an in-flight promise.
  */
 async function syncListsFromDB() {
-  try {
-    const mongoose = require('mongoose');
-    if (mongoose.connection.readyState !== 1) {
-      lastSyncedAt = Date.now();
-      return;
-    }
+  if (syncPromise) return syncPromise;
 
-    const activeRules = await SecurityList.find({
-      isActive: true,
-      $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
-    }).lean();
-
-    memoryAllowlistDomains.clear();
-    memoryBlocklistDomains.clear();
-    memoryWatchlistDomains.clear();
-    memoryBlocklistHashes.clear();
-    memoryBlocklistIPs.clear();
-
-    for (const rule of activeRules) {
-      const val = rule.value.toLowerCase().trim();
-      if (rule.type === 'ALLOWLIST') {
-        if (rule.targetType === 'domain') memoryAllowlistDomains.add(val);
-      } else if (rule.type === 'BLOCKLIST') {
-        if (rule.targetType === 'domain') memoryBlocklistDomains.add(val);
-        else if (rule.targetType === 'email_hash') memoryBlocklistHashes.add(val);
-        else if (rule.targetType === 'ip') memoryBlocklistIPs.add(val);
-      } else if (rule.type === 'WATCHLIST' || rule.type === 'HIGH_RISK_LIST') {
-        if (rule.targetType === 'domain') memoryWatchlistDomains.add(val);
+  syncPromise = (async () => {
+    try {
+      const mongoose = require('mongoose');
+      if (mongoose.connection.readyState !== 1) {
+        lastSyncedAt = Date.now();
+        return;
       }
+
+      const activeRules = await SecurityList.find({
+        isActive: true,
+        $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+      }).lean();
+
+      memoryAllowlistDomains.clear();
+      memoryBlocklistDomains.clear();
+      memoryWatchlistDomains.clear();
+      memoryBlocklistHashes.clear();
+      memoryBlocklistIPs.clear();
+
+      for (const rule of activeRules) {
+        const val = rule.value.toLowerCase().trim();
+        if (rule.type === 'ALLOWLIST') {
+          if (rule.targetType === 'domain') memoryAllowlistDomains.add(val);
+        } else if (rule.type === 'BLOCKLIST') {
+          if (rule.targetType === 'domain') memoryBlocklistDomains.add(val);
+          else if (rule.targetType === 'email_hash') memoryBlocklistHashes.add(val);
+          else if (rule.targetType === 'ip') memoryBlocklistIPs.add(val);
+        } else if (rule.type === 'WATCHLIST' || rule.type === 'HIGH_RISK_LIST') {
+          if (rule.targetType === 'domain') memoryWatchlistDomains.add(val);
+        }
+      }
+      lastSyncedAt = Date.now();
+    } catch (err) {
+      // If database is not ready or during testing, continue using memory sets
+    } finally {
+      syncPromise = null;
     }
-    lastSyncedAt = Date.now();
-  } catch (err) {
-    // If database is not ready or during testing, continue using memory sets
-    // console.warn('[SecurityListService] DB list sync skipped:', err.message);
-  }
+  })();
+
+  return syncPromise;
 }
 
 /**

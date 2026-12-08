@@ -67,7 +67,12 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await getCurrentUser();
       if (res.success) {
-        setUser(res.data);
+        setUser((prev) => {
+          if (prev && res.data && JSON.stringify(prev) === JSON.stringify(res.data)) {
+            return prev;
+          }
+          return res.data;
+        });
         return res.data;
       }
     } catch (err) {

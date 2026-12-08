@@ -83,13 +83,11 @@ exports.approveRoleRequest = async (req, res, next) => {
     }
     // Note: Do not overwrite targetUser.role so the user is not unexpectedly redirected.
     // The user can explicitly switch to this approved role when they choose.
-    await targetUser.save();
-
-    // Update request record
+    // Update user and request record in parallel
     request.status = 'APPROVED';
     request.reviewedAt = new Date();
     request.reviewedBy = req.user.id;
-    await request.save();
+    await Promise.all([targetUser.save(), request.save()]);
 
     const roleTitle = formatRoleTitle(request.requestedRole);
 
@@ -187,14 +185,12 @@ exports.revokeRoleRequest = async (req, res, next) => {
       if (targetUser.role === request.requestedRole) {
         targetUser.role = targetUser.roles.includes('buyer') ? 'buyer' : targetUser.roles[0];
       }
-      await targetUser.save();
     }
-
     request.status = 'REVOKED';
     request.rejectionReason = reason || 'Role cancelled by administrator';
     request.reviewedAt = new Date();
     request.reviewedBy = req.user.id;
-    await request.save();
+    await Promise.all([targetUser ? targetUser.save() : Promise.resolve(), request.save()]);
 
     const roleTitle = formatRoleTitle(request.requestedRole);
 
@@ -251,13 +247,14 @@ exports.grantRoleDirectly = async (req, res, next) => {
     if (!targetUser.role) {
       targetUser.role = 'buyer';
     }
-    await targetUser.save();
-
-    // Mark any pending role requests for this user & role as approved
-    await RoleRequest.updateMany(
-      { userId: targetUser._id, requestedRole: role, status: 'PENDING' },
-      { status: 'APPROVED', reviewedAt: new Date(), reviewedBy: req.user.id }
-    );
+    // Save user and mark any pending role requests for this user & role as approved in parallel
+    await Promise.all([
+      targetUser.save(),
+      RoleRequest.updateMany(
+        { userId: targetUser._id, requestedRole: role, status: 'PENDING' },
+        { status: 'APPROVED', reviewedAt: new Date(), reviewedBy: req.user.id }
+      ),
+    ]);
 
     const roleTitle = formatRoleTitle(role);
 
@@ -350,13 +347,14 @@ exports.revokeRoleDirectly = async (req, res, next) => {
       targetUser.role = targetUser.roles.includes('buyer') ? 'buyer' : targetUser.roles[0];
     }
 
-    await targetUser.save();
-
-    // Mark any approved RoleRequests as REVOKED
-    await RoleRequest.updateMany(
-      { userId: targetUser._id, requestedRole: role, status: 'APPROVED' },
-      { status: 'REVOKED', reviewedAt: new Date(), reviewedBy: req.user.id, rejectionReason: 'Role access cancelled by administrator' }
-    );
+    // Save user and mark any approved RoleRequests as REVOKED in parallel
+    await Promise.all([
+      targetUser.save(),
+      RoleRequest.updateMany(
+        { userId: targetUser._id, requestedRole: role, status: 'APPROVED' },
+        { status: 'REVOKED', reviewedAt: new Date(), reviewedBy: req.user.id, rejectionReason: 'Role access cancelled by administrator' }
+      ),
+    ]);
 
     const roleTitle = formatRoleTitle(role);
 
@@ -539,7 +537,7 @@ exports.getKycRequests = async (req, res, next) => {
     }
 
     const users = await User.find(query)
-      .select('name email phone role roles kycVerification roleKycVerification createdAt builderProfile agentProfile ownerProfile')
+      .select('name email phone role roles kycVerification roleKycVerification createdAt')
       .sort({ 'kycVerification.submittedAt': -1, createdAt: -1 })
       .lean();
 
@@ -608,7 +606,7 @@ exports.approveKycRequest = async (req, res, next) => {
   try {
     const { userId } = req.params;
     const targetRole = req.body?.role || req.query?.role;
-    const targetUser = await User.findById(userId);
+    const targetUser = await User.findById(userId).select('name email role roles kycVerification roleKycVerification');
 
     if (!targetUser) {
       return next(new AppError('User not found', 404));
@@ -682,7 +680,7 @@ exports.rejectKycRequest = async (req, res, next) => {
     const { rejectionReason, role } = req.body;
     const targetRole = role || req.query?.role;
 
-    const targetUser = await User.findById(userId);
+    const targetUser = await User.findById(userId).select('name email role roles kycVerification roleKycVerification');
     if (!targetUser) {
       return next(new AppError('User not found', 404));
     }

@@ -2,6 +2,7 @@ const dns = require('dns').promises;
 
 // In-memory DNS cache: domain -> { data, expiresAt }
 const dnsCache = new Map();
+const MAX_DNS_CACHE_SIZE = 5000;
 const DEFAULT_DNS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DNS_TIMEOUT_MS = 1500; // 1.5 seconds maximum timeout per DNS step
 
@@ -156,7 +157,12 @@ async function inspectDomainDNS(domain) {
     latencyMs,
   };
 
-  // 4. Cache result with TTL
+  // 4. Cache result with TTL and bounded LRU eviction
+  if (dnsCache.has(cleanDomain)) {
+    dnsCache.delete(cleanDomain);
+  } else if (dnsCache.size >= MAX_DNS_CACHE_SIZE) {
+    dnsCache.delete(dnsCache.keys().next().value);
+  }
   dnsCache.set(cleanDomain, {
     data: result,
     expiresAt: Date.now() + DEFAULT_DNS_CACHE_TTL_MS,

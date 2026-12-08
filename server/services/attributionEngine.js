@@ -46,7 +46,7 @@ async function resolveAttribution(req, projectId, candidateAgentCode = null, buy
     fingerprint,
     project: projectId,
     expiresAt: { $gt: now }
-  });
+  }).lean();
 
   if (existingAttribution) {
     const activePartnership = await Partnership.exists({
@@ -57,12 +57,12 @@ async function resolveAttribution(req, projectId, candidateAgentCode = null, buy
     if (!activePartnership) {
       return { agent: null, agentCode: null, isAttributed: false, expiresAt: null };
     }
-    // Increment visit/touch count for metrics
-    existingAttribution.clicksCount = (existingAttribution.clicksCount || 1) + 1;
+    // Increment visit/touch count asynchronously (non-blocking)
+    const updateOps = { $inc: { clicksCount: 1 } };
     if (buyerId && !existingAttribution.buyer) {
-      existingAttribution.buyer = buyerId;
+      updateOps.$set = { buyer: buyerId };
     }
-    await existingAttribution.save();
+    Attribution.updateOne({ _id: existingAttribution._id }, updateOps).catch(() => {});
 
     return {
       agent: existingAttribution.agent,
@@ -120,7 +120,7 @@ async function resolveAttribution(req, projectId, candidateAgentCode = null, buy
         ...(mongoose.Types.ObjectId.isValid(trimmedCode) ? [{ _id: trimmedCode }] : []),
       ],
       role: 'agent',
-    });
+    }).select('_id').lean();
 
     if (agentUser) {
       partnership = await Partnership.findOne({
@@ -170,7 +170,7 @@ async function resolveAttribution(req, projectId, candidateAgentCode = null, buy
   } catch (err) {
     // Handle potential concurrency race condition on unique index (fingerprint + project)
     if (err.code === 11000) {
-      const racedAttribution = await Attribution.findOne({ fingerprint, project: projectId });
+      const racedAttribution = await Attribution.findOne({ fingerprint, project: projectId }).lean();
       if (racedAttribution) {
         return {
           agent: racedAttribution.agent,

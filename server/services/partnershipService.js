@@ -139,7 +139,10 @@ async function updatePartnershipStatus(builderId, partnershipId, status, commiss
     throw new Error('Unauthorized. You do not own the project or property associated with this partnership.');
   }
 
-  const property = await Property.findById(partnership.project?._id || partnership.project);
+  // Reuse populated project document instead of querying Property a second time
+  const property = partnership.project && typeof partnership.project.save === 'function'
+    ? partnership.project
+    : await Property.findById(partnership.project?._id || partnership.project);
   if (normalizedStatus === 'approved') {
     // If approving, verify that property exists and has no other agent assigned
     if (!property) {
@@ -176,13 +179,16 @@ async function updatePartnershipStatus(builderId, partnershipId, status, commiss
     // Invalidate properties cache so the listing is immediately visible publicly
     const { memoryCache } = require('../utils/cache');
     memoryCache.clear('properties');
+    memoryCache.del(`property:${property._id}`);
 
     // Rule §3 & §9: Multiple agents can apply, but only one is assigned; reject other pending applicants
     const otherPending = await Partnership.find({
       project: property._id,
       _id: { $ne: partnership._id },
       status: 'pending',
-    }).populate('agent', 'name email');
+    })
+      .populate('agent', 'name email')
+      .lean();
 
     if (otherPending.length > 0) {
       await Partnership.updateMany(
@@ -252,7 +258,7 @@ async function updatePartnershipStatus(builderId, partnershipId, status, commiss
     partnership.rejectionReason = String(rejectionReason || `Your request for "${projectTitle}" has not been approved.`).trim().slice(0, 1000);
 
     // Send individual rejection email
-    const agentUser = await User.findById(partnership.agent).select('name email');
+    const agentUser = await User.findById(partnership.agent).select('name email').lean();
     if (agentUser?.email) {
       sendEmail({
         email: agentUser.email,
@@ -387,7 +393,10 @@ async function leavePartnership(agentId, partnershipId, reasonMessage = '') {
   await partnership.save();
 
   // If the property has this agent assigned, unassign and return to in_inventory so builder can reassign or re-open
-  const property = await Property.findById(partnership.project?._id || partnership.project);
+  // Reuse populated project document instead of querying Property a second time
+  const property = partnership.project && typeof partnership.project.save === 'function'
+    ? partnership.project
+    : await Property.findById(partnership.project?._id || partnership.project);
   if (property) {
     const isCurrentlyAssigned = String(property.assignedAgent) === String(agentId);
     if (isCurrentlyAssigned) {
@@ -398,6 +407,9 @@ async function leavePartnership(agentId, partnershipId, reasonMessage = '') {
       property.networkEnabled = false;
       await property.save();
     }
+    const { memoryCache } = require('../utils/cache');
+    memoryCache.clear('properties');
+    memoryCache.del(`property:${property._id}`);
   }
 
   // Notify the Builder/Owner via real-time socket

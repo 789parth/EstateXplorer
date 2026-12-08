@@ -66,46 +66,58 @@ class SecurityAuditService {
     try {
       const since = new Date(Date.now() - timeframeHours * 60 * 60 * 1000);
 
-      const [totalCount, blockedCount, allowedCount, disposableCount, topDomains, avgStats] =
-        await Promise.all([
-          SecurityAuditLog.countDocuments({ createdAt: { $gte: since } }),
-          SecurityAuditLog.countDocuments({ createdAt: { $gte: since }, decision: 'BLOCK' }),
-          SecurityAuditLog.countDocuments({
-            createdAt: { $gte: since },
-            decision: { $in: ['ALLOW', 'ALLOW_WITH_VERIFICATION'] },
-          }),
-          SecurityAuditLog.countDocuments({
-            createdAt: { $gte: since },
-            reasonCode: 'DISPOSABLE_DOMAIN',
-          }),
-          SecurityAuditLog.aggregate([
-            { $match: { createdAt: { $gte: since }, decision: 'BLOCK' } },
-            { $group: { _id: '$emailDomain', count: { $sum: 1 } } },
-            { $sort: { count: -1 } },
-            { $limit: 5 },
-          ]),
-          SecurityAuditLog.aggregate([
-            { $match: { createdAt: { $gte: since } } },
-            {
-              $group: {
-                _id: null,
-                avgRiskScore: { $avg: '$riskScore' },
-                avgLatencyMs: { $avg: '$latencyMs' },
+      // Single-pass $facet aggregation replaces 6 separate DB round-trips
+      const [facetResult] = await SecurityAuditLog.aggregate([
+        { $match: { createdAt: { $gte: since } } },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalCount: { $sum: 1 },
+                  blockedCount: {
+                    $sum: { $cond: [{ $eq: ['$decision', 'BLOCK'] }, 1, 0] },
+                  },
+                  allowedCount: {
+                    $sum: {
+                      $cond: [{ $in: ['$decision', ['ALLOW', 'ALLOW_WITH_VERIFICATION']] }, 1, 0],
+                    },
+                  },
+                  disposableCount: {
+                    $sum: { $cond: [{ $eq: ['$reasonCode', 'DISPOSABLE_DOMAIN'] }, 1, 0] },
+                  },
+                  avgRiskScore: { $avg: '$riskScore' },
+                  avgLatencyMs: { $avg: '$latencyMs' },
+                },
               },
-            },
-          ]),
-        ]);
+            ],
+            topDomains: [
+              { $match: { decision: 'BLOCK' } },
+              { $group: { _id: '$emailDomain', count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+              { $limit: 5 },
+            ],
+          },
+        },
+      ]);
+
+      const summary = facetResult?.summary?.[0] || {};
+      const topDomains = facetResult?.topDomains || [];
+      const totalCount = summary.totalCount || 0;
+      const allowedCount = summary.allowedCount || 0;
+      const blockedCount = summary.blockedCount || 0;
 
       return {
         timeframeHours,
         totalEvaluations: totalCount,
         allowedCount,
         blockedCount,
-        disposableBlockedCount: disposableCount,
+        disposableBlockedCount: summary.disposableCount || 0,
         challengeCount: totalCount - (allowedCount + blockedCount),
         topBlockedDomains: topDomains.map((d) => ({ domain: d._id, count: d.count })),
-        avgRiskScore: avgStats[0] ? Math.round(avgStats[0].avgRiskScore || 0) : 0,
-        avgLatencyMs: avgStats[0] ? Math.round(avgStats[0].avgLatencyMs || 0) : 0,
+        avgRiskScore: summary.avgRiskScore ? Math.round(summary.avgRiskScore) : 0,
+        avgLatencyMs: summary.avgLatencyMs ? Math.round(summary.avgLatencyMs) : 0,
       };
     } catch (err) {
       console.warn('[SecurityAuditService] Metrics retrieval fallback:', err.message);

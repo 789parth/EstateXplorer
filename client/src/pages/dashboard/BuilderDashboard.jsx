@@ -195,7 +195,7 @@ const BuilderDashboard = () => {
       if (!isBackground) setLoading(true);
       const res = await getMyProperties();
       if (res.success && Array.isArray(res.data)) {
-        setProjects(res.data);
+        setProjects((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (error) {
       console.error('Failed to fetch builder properties:', error);
@@ -209,7 +209,7 @@ const BuilderDashboard = () => {
       if (!isBackground) setInqLoading(true);
       const res = await getMyInquiries({ role: 'builder' });
       if (res.success && Array.isArray(res.data)) {
-        setInquiries(res.data);
+        setInquiries((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (error) {
       console.error('Failed to fetch builder inquiries:', error);
@@ -223,7 +223,7 @@ const BuilderDashboard = () => {
       if (!isBackground) setPartnershipsLoading(true);
       const res = await getBuilderPartnerships();
       if (res.success && Array.isArray(res.data)) {
-        setPartnerships(res.data);
+        setPartnerships((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (error) {
       console.error('Failed to fetch builder agent requests:', error);

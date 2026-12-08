@@ -176,7 +176,9 @@ const AgentDashboard = () => {
     try {
       if (!isBackground) setLoading(true);
       const res = await getMyProperties();
-      if (res.success) setProperties(res.data);
+      if (res.success) {
+        setProperties((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
+      }
     } catch (error) {
       console.error('Failed to fetch agent listings:', error);
     } finally {
@@ -188,7 +190,9 @@ const AgentDashboard = () => {
     try {
       if (!isBackground) setInqLoading(true);
       const res = await getMyInquiries({ role: 'agent' });
-      if (res.success) setInquiries(res.data);
+      if (res.success) {
+        setInquiries((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
+      }
     } catch (error) {
       console.error('Failed to fetch agent inquiries:', error);
     } finally {
@@ -201,7 +205,7 @@ const AgentDashboard = () => {
       if (!isBackground) setDiscoverLoading(true);
       const res = await discoverProjects({ page: 1, limit: 50 });
       if (res.success && Array.isArray(res.data)) {
-        setDiscoverProjectsList(res.data);
+        setDiscoverProjectsList((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
         setDiscoverPage(res.page || 1);
         setDiscoverTotalPages(res.totalPages || 1);
       }
@@ -235,7 +239,7 @@ const AgentDashboard = () => {
       if (!isBackground) setPartnershipsLoading(true);
       const res = await getMyPartnerships();
       if (res.success && Array.isArray(res.data)) {
-        setMyPartnerships(res.data);
+        setMyPartnerships((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (error) {
       console.error('Failed to fetch agent partnerships:', error);

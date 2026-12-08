@@ -477,21 +477,29 @@ const PropertyDetail = () => {
       : ['https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=1200&auto=format&fit=crop'];
   }, [property]);
 
+  const handleOpenLogin = useCallback(() => setAuthModalState('login'), []);
+  const handleOpenRegister = useCallback(() => setAuthModalState('register'), []);
+
   useEffect(() => {
+    let isMounted = true;
     if (user) {
       getUserWishlist()
         .then(res => {
-          if (res.success && Array.isArray(res.data)) {
+          if (isMounted && res.success && Array.isArray(res.data)) {
             setWishlisted(res.data.includes(id));
           }
         })
         .catch(() => {});
     }
+    return () => {
+      isMounted = false;
+    };
   }, [user, id]);
 
   // Check if user already booked a visit OR has an unanswered pending inquiry for this property
   useEffect(() => {
     if (!user || !id) { setVisitBooked(false); setHasPendingInquiry(false); return; }
+    let isMounted = true;
     // Instant check from localStorage
     try {
       const stored = JSON.parse(localStorage.getItem('myInquiries') || '[]');
@@ -502,7 +510,7 @@ const PropertyDetail = () => {
     // Authoritative check from API — detect visit booking AND pending inquiry for this property
     getBuyerInquiries()
       .then(res => {
-        if (res?.success && Array.isArray(res.data)) {
+        if (isMounted && res?.success && Array.isArray(res.data)) {
           const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
           const myPropertyInquiries = res.data.filter(
             inq => String(inq.property?._id || inq.property) === String(id)
@@ -525,10 +533,14 @@ const PropertyDetail = () => {
         }
       })
       .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
   }, [user, id]);
 
 
   useEffect(() => {
+    let isMounted = true;
     const load = async () => {
       if (!id) return;
       setLoading(true);
@@ -537,6 +549,7 @@ const PropertyDetail = () => {
       // Fetch directly from live MongoDB database
       try {
         const res = await getProperty(id);
+        if (!isMounted) return;
         if (res.success && res.data) {
           setProperty(res.data);
           // Track recently viewed for Buyer
@@ -568,13 +581,17 @@ const PropertyDetail = () => {
           setError(res?.message || 'This property is currently not available on the public website.');
         }
       } catch (err) {
+        if (!isMounted) return;
         const serverMsg = err.response?.data?.message;
         setError(serverMsg || 'This property is currently not available on the public website.');
       } finally {
-        setLoading(false);
+        if (isMounted) setLoading(false);
       }
     };
     load();
+    return () => {
+      isMounted = false;
+    };
   }, [id]);
 
 
@@ -866,8 +883,8 @@ const PropertyDetail = () => {
       {/* Global Standard Navbar */}
       <Navbar
         solid={true}
-        onOpenLogin={() => setAuthModalState('login')}
-        onOpenRegister={() => setAuthModalState('register')}
+        onOpenLogin={handleOpenLogin}
+        onOpenRegister={handleOpenRegister}
       />
 
       <div style={{ paddingTop: '70px' }}>

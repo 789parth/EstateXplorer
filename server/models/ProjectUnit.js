@@ -6,13 +6,11 @@ const projectUnitSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Property',
       required: [true, 'Project reference is required'],
-      index: true,
     },
     builder: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'Builder reference is required'],
-      index: true,
     },
     unitNumber: {
       type: String,
@@ -81,6 +79,7 @@ const projectUnitSchema = new mongoose.Schema(
 
 // Concurrency & uniqueness: One unit number per tower in a project
 projectUnitSchema.index({ project: 1, tower: 1, unitNumber: 1 }, { unique: true });
+projectUnitSchema.index({ project: 1, tower: 1, floor: 1, unitNumber: 1 });
 projectUnitSchema.index({ project: 1, status: 1 });
 projectUnitSchema.index({ builder: 1, status: 1 });
 

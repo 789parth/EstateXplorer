@@ -31,6 +31,7 @@ class FastMemoryCache {
     this.cache.delete(key);
   }
   clear(prefix = '') {
+    if (this.cache.size === 0) return;
     if (!prefix) {
       this.cache.clear();
       return;
@@ -49,21 +50,36 @@ class FastMemoryCache {
 const memoryCache = new FastMemoryCache(500, 60);
 
 const cacheMiddleware = (prefix = 'api', ttlSeconds = 60) => {
+  const cacheControlHeader = `public, max-age=${Math.min(ttlSeconds, 60)}, stale-while-revalidate=120`;
   return (req, res, next) => {
     if (req.method !== 'GET') return next();
     const cacheKey = `${prefix}:${req.originalUrl || req.url}`;
     const cachedData = memoryCache.get(cacheKey);
     if (cachedData) {
       res.setHeader('X-Cache', 'HIT');
-      res.setHeader('Cache-Control', `public, max-age=${Math.min(ttlSeconds, 60)}, stale-while-revalidate=120`);
-      return res.status(200).json(cachedData);
+      res.setHeader('Cache-Control', cacheControlHeader);
+      if (cachedData.jsonStr !== undefined && typeof res.send === 'function') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.status(200).send(cachedData.jsonStr);
+      }
+      return res.status(200).json(cachedData.body !== undefined ? cachedData.body : cachedData);
     }
     const originalJson = res.json.bind(res);
     res.json = (body) => {
       if (res.statusCode >= 200 && res.statusCode < 300 && body && body.success) {
-        memoryCache.set(cacheKey, body, ttlSeconds);
+        let jsonStr;
+        try {
+          jsonStr = JSON.stringify(body);
+        } catch (e) {
+          jsonStr = undefined;
+        }
+        memoryCache.set(cacheKey, jsonStr !== undefined ? { body, jsonStr } : body, ttlSeconds);
         res.setHeader('X-Cache', 'MISS');
-        res.setHeader('Cache-Control', `public, max-age=${Math.min(ttlSeconds, 60)}, stale-while-revalidate=120`);
+        res.setHeader('Cache-Control', cacheControlHeader);
+        if (jsonStr !== undefined && typeof res.send === 'function') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          return res.status(res.statusCode).send(jsonStr);
+        }
       }
       return originalJson(body);
     };

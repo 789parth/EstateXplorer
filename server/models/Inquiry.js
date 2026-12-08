@@ -126,7 +126,6 @@ const inquirySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
-      index: true,
     },
     agentCode: {
       type: String,
@@ -229,10 +228,11 @@ inquirySchema.index({ agent: 1, createdAt: -1 });
 inquirySchema.index({ property: 1, createdAt: -1 });
 inquirySchema.index({ user: 1, createdAt: -1 });
 inquirySchema.index({ email: 1, createdAt: -1 });
-inquirySchema.index({ status: 1 });
+inquirySchema.index({ status: 1, createdAt: -1 });
 inquirySchema.index({ lifecycleStage: 1 });
 inquirySchema.index({ isAttributed: 1 });
 inquirySchema.index({ agent: 1, lifecycleStage: 1 });
 inquirySchema.index({ builder: 1, lifecycleStage: 1 });
+inquirySchema.index({ bookingRef: 1 }, { sparse: true });
 
 module.exports = mongoose.model('Inquiry', inquirySchema);

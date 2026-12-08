@@ -271,6 +271,11 @@ const Listings = ({ projectOnly = false }) => {
   const [authModalEmail, setAuthModalEmail] = useState('');
   const [shareModalProp, setShareModalProp] = useState(null);
 
+  const rawPropertiesSignatureRef = useRef('');
+
+  const handleOpenLogin = useCallback(() => setAuthModalState('login'), []);
+  const handleOpenRegister = useCallback(() => setAuthModalState('register'), []);
+
   const fetchProperties = useCallback(async (isBackground = false) => {
     try {
       if (!isBackground) {
@@ -278,6 +283,11 @@ const Listings = ({ projectOnly = false }) => {
       }
       const res = await getProperties({ page: 1, limit: 100 }, { useCache: !isBackground });
       if (res.success && Array.isArray(res.data)) {
+        const nextSig = JSON.stringify(res.data);
+        if (isBackground && nextSig === rawPropertiesSignatureRef.current) {
+          return;
+        }
+        rawPropertiesSignatureRef.current = nextSig;
         setProperties(res.data.map(mapListingProperty));
         setPagination({ page: res.page || 1, totalPages: res.totalPages || 1, total: res.total || res.count || 0 });
       }
@@ -990,15 +1000,15 @@ const Listings = ({ projectOnly = false }) => {
     }
 
     return list;
-  }, [properties, projectOnly, activeChip, reraOnly, locationSearch, selectedState, selectedCities, selectedLocalities, selectedBhk, selectedTypes, selectedPoss, selectedAmenities, selectedPostedBy, selectedPurpose, selectedCategory, budgetPreset, minBudgetInput, maxBudgetInput, sortBy, getPropertyPosterRole, user, builderFilter]);
+  }, [properties, projectOnly, activeChip, likedSet, reraOnly, locationSearch, selectedState, selectedCities, selectedLocalities, selectedBhk, selectedTypes, selectedPoss, selectedAmenities, selectedPostedBy, selectedPurpose, selectedCategory, budgetPreset, minBudgetInput, maxBudgetInput, sortBy, getPropertyPosterRole, user, builderFilter]);
 
   return (
     <div className="listings-page">
       {/* Global Standard Navbar */}
       <Navbar
         solid={true}
-        onOpenLogin={() => setAuthModalState('login')}
-        onOpenRegister={() => setAuthModalState('register')}
+        onOpenLogin={handleOpenLogin}
+        onOpenRegister={handleOpenRegister}
       />
 
       <div className="lp-page" style={{ paddingTop: '80px' }}>

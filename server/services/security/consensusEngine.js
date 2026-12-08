@@ -32,25 +32,28 @@ async function executeParallelValidation(target, timeoutMs = 4000) {
   ];
 
   const tasks = providers.map(async ({ name, instance }) => {
+    let timer;
     try {
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(
+          () =>
+            resolve(
+              instance.createNormalizedResult({
+                mailboxStatus: 'UNKNOWN',
+                rawStatus: 'parallel_timeout',
+                reason: `Provider ${name} exceeded parallel timeout of ${timeoutMs}ms`,
+                durationMs: timeoutMs,
+              })
+            ),
+          timeoutMs
+        );
+      });
       return await Promise.race([
-        instance.evaluate(target),
-        new Promise((resolve) =>
-          setTimeout(
-            () =>
-              resolve(
-                instance.createNormalizedResult({
-                  mailboxStatus: 'UNKNOWN',
-                  rawStatus: 'parallel_timeout',
-                  reason: `Provider ${name} exceeded parallel timeout of ${timeoutMs}ms`,
-                  durationMs: timeoutMs,
-                })
-              ),
-            timeoutMs
-          )
-        ),
+        instance.evaluate(target).finally(() => clearTimeout(timer)),
+        timeoutPromise,
       ]);
     } catch (err) {
+      clearTimeout(timer);
       return instance.createNormalizedResult({
         mailboxStatus: 'UNKNOWN',
         rawStatus: 'execution_error',

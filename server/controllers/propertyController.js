@@ -1,8 +1,12 @@
 const mongoose = require('mongoose');
+const crypto = require('crypto');
 const Property = require('../models/Property');
 const Inquiry = require('../models/Inquiry');
 const User = require('../models/User');
+const Booking = require('../models/Booking');
+const Partnership = require('../models/Partnership');
 const AppError = require('../utils/AppError');
+const sendEmail = require('../utils/sendEmail');
 const { memoryCache } = require('../utils/cache');
 const {
   normalizeTitleCase,
@@ -45,6 +49,32 @@ const VALID_LIFECYCLE_TRANSITIONS = {
   closed: [],          // Terminal state
 };
 
+// Pre-allocated IST formatters for site visit date/time validation
+const IST_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
+const IST_HOUR_FORMATTER = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', hour12: false });
+const IST_MINUTE_FORMATTER = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', minute: 'numeric' });
+
+// Throttle background stale inquiry auto-rejection to avoid redundant DB write scans on every request
+let lastStaleInquiryCleanupAt = 0;
+const STALE_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+function triggerStaleInquiryCleanup(nowDate = new Date()) {
+  const nowMs = nowDate.getTime();
+  if (nowMs - lastStaleInquiryCleanupAt < STALE_CLEANUP_INTERVAL_MS) return;
+  lastStaleInquiryCleanupAt = nowMs;
+  const sevenDaysAgo = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
+  Inquiry.updateMany(
+    { status: { $in: ['new', 'visit'] }, createdAt: { $lte: sevenDaysAgo } },
+    {
+      $set: {
+        status: 'rejected',
+        lifecycleStage: 'rejected',
+        rejectionReason: 'Auto-rejected after 7 days unanswered',
+        rejectedAt: nowDate,
+      },
+    }
+  ).catch(() => {});
+}
+
 // @desc    Create a new property/project
 // @route   POST /api/properties
 // @access  Private (Builder, Agent, Owner, Admin)
@@ -61,7 +91,7 @@ exports.createProperty = async (req, res, next) => {
     // Builder, Agent, and Owner MUST have their essential documents verified by Admin for their specific role before adding property/project.
     if (['builder', 'agent', 'owner'].includes(req.user.role)) {
       const activePostingRole = req.user.role;
-      const userDoc = await User.findById(currentUserId).select('kycVerification roleKycVerification');
+      const userDoc = await User.findById(currentUserId).select('kycVerification roleKycVerification').lean();
       
       const roleKycObj = userDoc?.roleKycVerification?.[activePostingRole];
       const fallbackKyc = userDoc?.kycVerification?.roleAtSubmission === activePostingRole ? userDoc.kycVerification : null;
@@ -129,7 +159,7 @@ exports.createProperty = async (req, res, next) => {
       duplicateQuery['location.city'] = { $regex: new RegExp(`^${escapedCity}$`, 'i') };
     }
 
-    const existing = await Property.findOne(duplicateQuery);
+    const existing = await Property.findOne(duplicateQuery).select('_id').lean();
 
     if (existing) {
       return next(new AppError('A property with this name and location already exists. Please choose a unique name or update location.', 400));
@@ -313,8 +343,8 @@ exports.getProperty = async (req, res, next) => {
       }
     }
 
-    // Increment visits asynchronously in background without blocking response
-    Property.findByIdAndUpdate(req.params.id, { $inc: { visits: 1 } }).catch(() => {});
+    // Increment visits asynchronously in background without returning full document
+    Property.updateOne({ _id: req.params.id }, { $inc: { visits: 1 } }).catch(() => {});
 
     res.status(200).json({
       success: true,
@@ -330,7 +360,7 @@ exports.getProperty = async (req, res, next) => {
 // @access  Public
 exports.recordPropertyAttribution = async (req, res, next) => {
   try {
-    const property = await Property.findById(req.params.id).select('_id isActive');
+    const property = await Property.findById(req.params.id).select('_id isActive').lean();
     if (!property || !property.isActive) return next(new AppError('Property not found', 404));
     const result = await resolveAttribution(req, property._id, req.query.agent || null, req.user?._id || null);
     res.status(200).json({ success: true, data: { isAttributed: result.isAttributed } });
@@ -467,7 +497,7 @@ exports.updateProperty = async (req, res, next) => {
         updateDuplicateQuery['location.city'] = { $regex: new RegExp(`^${escapedCity}$`, 'i') };
       }
 
-      const existing = await Property.findOne(updateDuplicateQuery);
+      const existing = await Property.findOne(updateDuplicateQuery).select('_id').lean();
 
       if (existing) {
         return next(new AppError('A property with this name and location already exists. Please choose a unique name or update location.', 400));
@@ -698,7 +728,7 @@ exports.submitInquiry = async (req, res, next) => {
     let isUserVerified = Boolean(req.user && req.user.isVerified);
     if (!isUserVerified && req.user && req.user.id) {
       try {
-        const freshUser = await User.findById(req.user.id).select('isVerified');
+        const freshUser = await User.findById(req.user.id).select('isVerified').lean();
         if (freshUser && freshUser.isVerified) {
           isUserVerified = true;
           req.user.isVerified = true;
@@ -734,15 +764,9 @@ exports.submitInquiry = async (req, res, next) => {
 
       // Evaluate actual world time in Indian Standard Time (IST)
       const nowTime = new Date();
-      const istDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(nowTime);
-      const istHour = parseInt(
-        new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', hour12: false }).format(nowTime),
-        10
-      );
-      const istMinute = parseInt(
-        new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', minute: 'numeric' }).format(nowTime),
-        10
-      );
+      const istDateStr = IST_DATE_FORMATTER.format(nowTime);
+      const istHour = parseInt(IST_HOUR_FORMATTER.format(nowTime), 10);
+      const istMinute = parseInt(IST_MINUTE_FORMATTER.format(nowTime), 10);
       const currentIstMinutes = istHour * 60 + istMinute;
 
       // Check 1: Visit date cannot be prior to current date in IST
@@ -777,21 +801,8 @@ exports.submitInquiry = async (req, res, next) => {
     const now = new Date();
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    // Auto-reject any unanswered inquiries older than 7 days
-    await Inquiry.updateMany(
-      {
-        status: { $in: ['new', 'visit'] },
-        createdAt: { $lte: sevenDaysAgo },
-      },
-      {
-        $set: {
-          status: 'rejected',
-          lifecycleStage: 'rejected',
-          rejectionReason: 'Auto-rejected after 7 days unanswered',
-          rejectedAt: now,
-        },
-      }
-    );
+    // Auto-reject any unanswered inquiries older than 7 days asynchronously (throttled)
+    triggerStaleInquiryCleanup(now);
 
     // Enforce: Per-property lock — user cannot submit duplicate inquiry/visit for the SAME property
     // until their existing pending item is answered or auto-rejected (after 7 days)
@@ -809,7 +820,10 @@ exports.submitInquiry = async (req, res, next) => {
         visitRequested: true,
         status: { $in: ['new', 'visit'] },
         createdAt: { $gt: sevenDaysAgo },
-      }).sort('-createdAt');
+      })
+        .select('_id propertyTitle')
+        .sort('-createdAt')
+        .lean();
 
       if (activePendingVisit) {
         const forProp = activePendingVisit.propertyTitle ? ` for "${activePendingVisit.propertyTitle}"` : '';
@@ -827,7 +841,10 @@ exports.submitInquiry = async (req, res, next) => {
         visitRequested: false,
         status: { $in: ['new'] },
         createdAt: { $gt: sevenDaysAgo },
-      }).sort('-createdAt');
+      })
+        .select('_id propertyTitle')
+        .sort('-createdAt')
+        .lean();
 
       if (activePendingGeneralInquiry) {
         const forProp = activePendingGeneralInquiry.propertyTitle ? ` for "${activePendingGeneralInquiry.propertyTitle}"` : '';
@@ -843,14 +860,15 @@ exports.submitInquiry = async (req, res, next) => {
     let builderId = null;
 
     if (mongoose.Types.ObjectId.isValid(propId)) {
-      property = await Property.findById(propId);
+      // Atomic increment avoids lost-update race conditions under concurrent inquiries
+      const incFields = visitRequested ? { enquiries: 1, visits: 1 } : { enquiries: 1 };
+      property = await Property.findOneAndUpdate(
+        { _id: propId, isActive: true },
+        { $inc: incFields },
+        { new: true }
+      ).lean();
       if (property) {
         builderId = property.builder?._id || property.builder;
-        property.enquiries = (property.enquiries || 0) + 1;
-        if (visitRequested) {
-          property.visits = (property.visits || 0) + 1;
-        }
-        await property.save();
       }
     }
     if (!property || !property.isActive) {
@@ -910,8 +928,8 @@ exports.submitInquiry = async (req, res, next) => {
       lifecycleStage: visitRequested ? 'site_visit_scheduled' : 'new',
     });
 
-    // Record initial LeadAuditLog
-    await LeadAuditLog.create({
+    // Record initial LeadAuditLog asynchronously (non-blocking)
+    LeadAuditLog.create({
       lead: inquiry._id,
       actor: req.user?._id || inquiry._id,
       actorRole: req.user?.role || 'buyer',
@@ -927,6 +945,7 @@ exports.submitInquiry = async (req, res, next) => {
 
     // Invalidate properties cache
     memoryCache.clear('properties');
+    if (property?._id) memoryCache.del(`property:${property._id}`);
 
     // Trigger Notifications & Lead Delivery (Spec Agent Workflow §6)
     if (hasAssignedAgent) {
@@ -934,6 +953,7 @@ exports.submitInquiry = async (req, res, next) => {
       // The Builder/Owner does NOT receive a separate direct inquiry.
       User.findById(assignedAgentId)
         .select('name email phone role smsNotifications emailNotifications')
+        .lean()
         .then((agentUser) => {
           if (agentUser) {
             notifySellerOnNewLead({ sellerUser: agentUser, inquiry, property }).catch(() => {});
@@ -958,6 +978,7 @@ exports.submitInquiry = async (req, res, next) => {
       // Rule §6: If no Agent is assigned, inquiry goes directly to the Builder/Owner.
       User.findById(builderId)
         .select('name email phone role smsNotifications emailNotifications')
+        .lean()
         .then((sellerUser) => {
           if (sellerUser) {
             notifySellerOnNewLead({ sellerUser, inquiry, property }).catch((smsErr) => {
@@ -1032,12 +1053,8 @@ exports.getMyInquiries = async (req, res, next) => {
       return next(new AppError('Not authorized to access this route', 403));
     }
 
-    // Auto-reject stale inquiries asynchronously — does not block the response
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    Inquiry.updateMany(
-      { status: { $in: ['new', 'visit'] }, createdAt: { $lte: sevenDaysAgo } },
-      { $set: { status: 'rejected', lifecycleStage: 'rejected', rejectionReason: 'Auto-rejected after 7 days unanswered', rejectedAt: new Date() } }
-    ).catch(() => {});
+    // Auto-reject stale inquiries asynchronously (throttled) — does not block the response
+    triggerStaleInquiryCleanup();
 
     const currentUserId = (req.user.id || req.user._id)?.toString();
 
@@ -1143,12 +1160,8 @@ exports.getBuyerInquiries = async (req, res, next) => {
       ));
     }
 
-    // Auto-reject stale inquiries asynchronously — does not block the response
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    Inquiry.updateMany(
-      { status: { $in: ['new', 'visit'] }, createdAt: { $lte: sevenDaysAgo } },
-      { $set: { status: 'rejected', lifecycleStage: 'rejected', rejectionReason: 'Auto-rejected after 7 days unanswered', rejectedAt: new Date() } }
-    ).catch(() => {});
+    // Auto-reject stale inquiries asynchronously (throttled) — does not block the response
+    triggerStaleInquiryCleanup();
 
 
     const inquiries = await Inquiry.find({
@@ -1286,9 +1299,9 @@ exports.updateInquiryStatus = async (req, res, next) => {
     }
     await inquiry.save();
 
-    // Audit log if lifecycle stage changed
+    // Audit log asynchronously if lifecycle stage changed
     if (req.body.lifecycleStage && req.body.lifecycleStage !== previousLifecycleStage) {
-      await LeadAuditLog.create({
+      LeadAuditLog.create({
         lead: inquiry._id,
         actor: req.user._id,
         actorRole: req.user.role,
@@ -1299,8 +1312,10 @@ exports.updateInquiryStatus = async (req, res, next) => {
       }).catch(() => {});
     }
 
-    await inquiry.populate('property', 'title location price images status');
-    await inquiry.populate('user', 'name email phone avatar');
+    await inquiry.populate([
+      { path: 'property', select: 'title location price images status' },
+      { path: 'user', select: 'name email phone avatar' },
+    ]);
 
     // Trigger SMS and Email notifications to buyer when status is updated (e.g. visit scheduled or completed)
     if (req.body.status && ['visit', 'closed'].includes(req.body.status)) {
@@ -1308,7 +1323,7 @@ exports.updateInquiryStatus = async (req, res, next) => {
         .then(async () => {
           let buyerUser = inquiry.user;
           if (buyerUser && typeof buyerUser === 'string') {
-            buyerUser = await User.findById(buyerUser).select('name email phone smsNotifications emailNotifications');
+            buyerUser = await User.findById(buyerUser).select('name email phone smsNotifications emailNotifications').lean();
           }
           await notifyBuyerOnStatusChange({
             buyerUser,
@@ -1434,7 +1449,6 @@ exports.replyToPropertyInquiry = async (req, res, next) => {
       return next(new AppError('Not authorized to reply to this inquiry', 403));
     }
 
-    const sendEmail = require('../utils/sendEmail');
     const senderRole = req.user.role === 'agent' ? 'Real Estate Agent' : req.user.role === 'owner' ? 'Property Owner' : 'Property Developer';
     const senderName =
       req.user.builderProfile?.companyName ||
@@ -1576,24 +1590,25 @@ exports.bulkDeleteInquiries = async (req, res, next) => {
 // @access  Private
 exports.getUserWishlist = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('wishlist').lean();
     if (!user) {
       return next(new AppError('User not found', 404));
     }
     const rawIds = user.wishlist || [];
     const uniqueIds = [...new Set(rawIds.map((id) => String(id)))];
 
-    // Check DB for active existing properties
-    const validProps = await Property.find({ _id: { $in: uniqueIds } }).select('_id');
+    const dbCandidateIds = uniqueIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const validProps = dbCandidateIds.length > 0
+      ? await Property.find({ _id: { $in: dbCandidateIds } }).select('_id').lean()
+      : [];
     const validDbIds = validProps.map((p) => p._id.toString());
 
     // Also support static/demo property IDs (e.g. numeric IDs)
     const validStaticIds = uniqueIds.filter((id) => !id.match(/^[0-9a-fA-F]{24}$/));
     const cleanWishlist = [...new Set([...validDbIds, ...validStaticIds])];
 
-    if (user.wishlist.length !== cleanWishlist.length) {
-      user.wishlist = cleanWishlist;
-      await user.save();
+    if (rawIds.length !== cleanWishlist.length) {
+      await User.updateOne({ _id: req.user.id }, { $set: { wishlist: cleanWishlist } });
     }
 
     res.status(200).json({
@@ -1611,7 +1626,7 @@ exports.getUserWishlist = async (req, res, next) => {
 exports.toggleWishlist = async (req, res, next) => {
   try {
     const propertyId = req.params.id;
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('wishlist').lean();
     if (!user) {
       return next(new AppError('User not found', 404));
     }
@@ -1625,8 +1640,7 @@ exports.toggleWishlist = async (req, res, next) => {
       wishlist.push(String(propertyId));
     }
 
-    user.wishlist = wishlist;
-    await user.save();
+    await User.updateOne({ _id: req.user.id }, { $set: { wishlist } });
 
     res.status(200).json({
       success: true,
@@ -1676,8 +1690,6 @@ exports.payTokenAmount = async (req, res, next) => {
     inquiry.lifecycleStage = 'token_paid';
     await inquiry.save();
 
-    const Booking = require('../models/Booking');
-
     // Create or locate Booking document for official invoice generation
     let bookingDoc = null;
     try {
@@ -1688,7 +1700,7 @@ exports.payTokenAmount = async (req, res, next) => {
       if (!bookingDoc) {
         let propertyDoc = null;
         if (inquiry.property && mongoose.Types.ObjectId.isValid(inquiry.property)) {
-          propertyDoc = await Property.findById(inquiry.property);
+          propertyDoc = await Property.findById(inquiry.property).select('price builder user').lean();
         }
         const bookingNumber = `BK-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
         const agreementValue = Number(propertyDoc?.price || inquiry.tokenAmount || 0);
@@ -1733,7 +1745,7 @@ exports.payTokenAmount = async (req, res, next) => {
       console.error('Error creating/updating booking doc in payTokenAmount:', bookingErr);
     }
 
-    await LeadAuditLog.create({
+    LeadAuditLog.create({
       lead: inquiry._id,
       actor: req.user._id,
       actorRole: req.user.role || 'buyer',
@@ -1763,6 +1775,19 @@ exports.payTokenAmount = async (req, res, next) => {
     next(error);
   }
 };
+
+let cachedRazorpayClient = null;
+let cachedRazorpayKey = null;
+function getRazorpayClient(keyId, keySecret) {
+  const cacheKey = `${keyId}:${keySecret}`;
+  if (cachedRazorpayClient && cachedRazorpayKey === cacheKey) {
+    return cachedRazorpayClient;
+  }
+  const Razorpay = require('razorpay');
+  cachedRazorpayClient = new Razorpay({ key_id: keyId, key_secret: keySecret });
+  cachedRazorpayKey = cacheKey;
+  return cachedRazorpayClient;
+}
 
 // @desc    Create Razorpay Order for inquiry token payment
 // @route   POST /api/properties/inquiries/:id/razorpay/create-order
@@ -1795,7 +1820,6 @@ exports.createRazorpayOrder = async (req, res, next) => {
       return next(new AppError('Token payment for this booking has already been completed', 400));
     }
 
-    const Razorpay = require('razorpay');
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
@@ -1803,10 +1827,7 @@ exports.createRazorpayOrder = async (req, res, next) => {
       return next(new AppError('Razorpay is not configured on the server', 500));
     }
 
-    const razorpay = new Razorpay({
-      key_id: keyId,
-      key_secret: keySecret,
-    });
+    const razorpay = getRazorpayClient(keyId, keySecret);
 
     const amountInPaise = Math.round(Number(inquiry.tokenAmount) * 100);
     const receiptId = `rcpt_${String(inquiry._id).slice(-8)}_${Date.now().toString().slice(-6)}`;
@@ -1870,9 +1891,7 @@ exports.verifyRazorpayPayment = async (req, res, next) => {
       return next(new AppError('Token payment has already been completed for this property.', 400));
     }
 
-    const crypto = require('crypto');
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
     if (!keySecret) {
       return next(new AppError('Razorpay secret key is missing on the server', 500));
     }
@@ -1895,8 +1914,6 @@ exports.verifyRazorpayPayment = async (req, res, next) => {
     inquiry.lifecycleStage = 'token_paid';
     await inquiry.save();
 
-    const Booking = require('../models/Booking');
-
     // Create or update official Booking record for invoice generation
     let bookingDoc = null;
     try {
@@ -1907,7 +1924,7 @@ exports.verifyRazorpayPayment = async (req, res, next) => {
       if (!bookingDoc) {
         let propertyDoc = null;
         if (inquiry.property && mongoose.Types.ObjectId.isValid(inquiry.property)) {
-          propertyDoc = await Property.findById(inquiry.property);
+          propertyDoc = await Property.findById(inquiry.property).select('price builder user').lean();
         }
         const bookingNumber = `BK-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
         const agreementValue = Number(propertyDoc?.price || inquiry.tokenAmount || 0);
@@ -1952,7 +1969,7 @@ exports.verifyRazorpayPayment = async (req, res, next) => {
       console.error('Error creating/updating booking doc on Razorpay verification:', bookingErr);
     }
 
-    await LeadAuditLog.create({
+    LeadAuditLog.create({
       lead: inquiry._id,
       actor: req.user._id,
       actorRole: req.user.role || 'buyer',
@@ -2030,6 +2047,7 @@ exports.openPropertyForAgent = async (req, res, next) => {
 
     await property.save();
     memoryCache.clear('properties');
+    memoryCache.del(`property:${property._id}`);
 
     const ownerUserId = property.builder ? String(property.builder) : String(req.user._id || req.user.id);
     emitToUser(ownerUserId, SOCKET_EVENTS.PROPERTIES, {
@@ -2074,9 +2092,9 @@ exports.publishPropertyDirect = async (req, res, next) => {
 
     await property.save();
     memoryCache.clear('properties');
+    memoryCache.del(`property:${property._id}`);
 
     // Reject any pending partnership requests since builder chose to publish directly
-    const Partnership = require('../models/Partnership');
     await Partnership.updateMany(
       { project: property._id, status: 'pending' },
       { $set: { status: 'rejected', rejectionReason: 'Owner chose to publish the property directly without an agent', rejectedAt: new Date() } }
@@ -2106,7 +2124,8 @@ exports.getPropertyAgentPerformance = async (req, res, next) => {
   try {
     const property = await Property.findById(req.params.id)
       .populate('assignedAgent', 'name email phone avatar agencyName reraNumber')
-      .populate('builder', 'name companyName email phone');
+      .populate('builder', 'name companyName email phone')
+      .lean();
 
     if (!property) {
       return next(new AppError('Property not found', 404));

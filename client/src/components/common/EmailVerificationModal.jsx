@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Mail, ShieldCheck, AlertCircle, RefreshCw, X, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { sendVerifyEmailOtpApi, verifyEmailOtpApi } from '../../services/authService';
@@ -18,6 +18,13 @@ const EmailVerificationModal = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [countdown, setCountdown] = useState(0);
+  const verifyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (verifyTimerRef.current) clearTimeout(verifyTimerRef.current);
+    };
+  }, []);
 
   // Reset state when modal opens
   useEffect(() => {
@@ -82,7 +89,8 @@ const EmailVerificationModal = ({
         }
         showToast('Email verified successfully! You can now proceed.', 'success');
 
-        setTimeout(() => {
+        if (verifyTimerRef.current) clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = setTimeout(() => {
           onClose();
           if (onVerified) {
             onVerified();

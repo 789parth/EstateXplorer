@@ -50,6 +50,9 @@ const Home = () => {
     }
   });
 
+  const handleOpenLogin = useCallback(() => setAuthModalState('login'), []);
+  const handleOpenRegister = useCallback(() => setAuthModalState('register'), []);
+
   const handleBookVisit = useCallback((property) => {
     if (!user) {
       showToast('Please log in to schedule and book a site visit.', 'info');
@@ -134,8 +137,8 @@ const Home = () => {
       {/* 1. Header Navigation */}
       <Navbar
         solid={true}
-        onOpenLogin={() => setAuthModalState('login')}
-        onOpenRegister={() => setAuthModalState('register')}
+        onOpenLogin={handleOpenLogin}
+        onOpenRegister={handleOpenRegister}
       />
 
       {/* 2. Hero + Search Card */}

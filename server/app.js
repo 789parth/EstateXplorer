@@ -14,15 +14,30 @@ const errorMiddleware = require('./middleware/errorMiddleware');
 dotenv.config();
 
 const app = express();
+app.disable('x-powered-by');
 // In Vercel serverless environment, trust proxy 1 hop so client IPs and rate limiters evaluate real visitor IP
 const configuredProxyHops = process.env.TRUST_PROXY_HOPS !== undefined ? Number.parseInt(process.env.TRUST_PROXY_HOPS, 10) : 1;
 app.set('trust proxy', Number.isNaN(configuredProxyHops) ? 1 : configuredProxyHops);
+
+// Precompute static CORS origins once at startup (O(1) Set lookup per request)
+const staticAllowedOrigins = new Set([
+  ...[process.env.CLIENT_URL, ...(process.env.CORS_ALLOWED_ORIGINS || '').split(',')]
+    .map((value) => value?.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+  'http://localhost:5173',
+  'http://localhost:3000',
+]);
 
 // High-speed response compression (Gzip / Deflate)
 app.use(compression({
   threshold: 1024, // only compress responses above 1KB
   filter: (req, res) => {
-    if (req.headers?.['x-no-compression']) {
+    if (
+      req.headers?.['x-no-compression'] ||
+      req.path.startsWith('/uploads') ||
+      req.path.startsWith('/api/uploads') ||
+      req.path.startsWith('/api/upload/file')
+    ) {
       return false;
     }
     return compression.filter(req, res);
@@ -47,7 +62,6 @@ app.use((req, res, next) => {
 
 // Health check endpoint (reports live server and db status with diagnostic details)
 app.get('/api/health', (req, res) => {
-  const mongoose = require('mongoose');
   const dbState = mongoose.connection.readyState;
   const states = { 0: 'disconnected', 1: 'connected', 2: 'connecting', 3: 'disconnecting' };
   res.status(200).json({
@@ -69,18 +83,20 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+const { streamFileFromGridFS, migrateLocalUploadsToAtlas } = require('./services/mediaService');
+
+// Serve uploaded media directly from MongoDB Atlas GridFS before body/cookie parsers
+app.get(['/uploads/:filename', '/uploads/*', '/api/uploads/:filename', '/api/uploads/*'], async (req, res) => {
+  await streamFileFromGridFS(req, res, req.params.filename || req.params[0] || req.path);
+});
+
 // Middleware
 app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      const allowedOrigins = [process.env.CLIENT_URL, ...(process.env.CORS_ALLOWED_ORIGINS || '').split(',')]
-        .map((value) => value?.trim().replace(/\/+$/, ''))
-        .filter(Boolean);
-      allowedOrigins.push('http://localhost:5173', 'http://localhost:3000');
-
       const cleanOrigin = origin.trim().replace(/\/+$/, '');
-      const isAllowed = allowedOrigins.includes(cleanOrigin) ||
+      const isAllowed = staticAllowedOrigins.has(cleanOrigin) ||
         cleanOrigin.endsWith('.vercel.app') ||
         cleanOrigin.endsWith('.onrender.com');
 
@@ -93,7 +109,6 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 
-const { streamFileFromGridFS, migrateLocalUploadsToAtlas } = require('./services/mediaService');
 const Property = require('./models/Property');
 const Inquiry = require('./models/Inquiry');
 const User = require('./models/User');
@@ -146,11 +161,6 @@ if (mongoose.connection.readyState === 1) {
 } else {
   mongoose.connection.once('connected', runStartupTasks);
 }
-
-// Serve uploaded media directly from MongoDB Atlas GridFS (Worldwide persistent streaming)
-app.get(['/uploads/:filename', '/uploads/*', '/api/uploads/:filename', '/api/uploads/*'], async (req, res) => {
-  await streamFileFromGridFS(req, res, req.params.filename || req.params[0] || req.path);
-});
 
 // Routes
 app.use('/api/auth', authRoutes);

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Property = require('../models/Property');
 const Partnership = require('../models/Partnership');
 const { emitToUser, SOCKET_EVENTS } = require('./socketManager');
+const { memoryCache } = require('../utils/cache');
 
 /**
  * Checks for properties that have been open for Agent Assignment for 15 days
@@ -19,22 +20,31 @@ async function checkAndExpireAgentAssignments() {
       publishingStatus: 'open_for_agent',
       assignedAgent: null,
       agentAssignmentExpiresAt: { $lte: now },
-    });
+    })
+      .select('_id title builder')
+      .lean();
 
     if (!expiredProperties || expiredProperties.length === 0) {
       return;
     }
 
-    for (const prop of expiredProperties) {
-      prop.publishingStatus = 'in_inventory';
-      prop.allowAgentAcquisition = false;
-      prop.networkEnabled = false;
-      prop.agentAssignmentExpiresAt = null;
-      await prop.save();
+    const expiredIds = expiredProperties.map((p) => p._id);
 
-      // Reject any pending applications with expiration reason
-      await Partnership.updateMany(
-        { project: prop._id, status: 'pending' },
+    // Bulk update all expired properties and pending partnerships in 2 DB round-trips instead of 2N
+    await Promise.all([
+      Property.updateMany(
+        { _id: { $in: expiredIds } },
+        {
+          $set: {
+            publishingStatus: 'in_inventory',
+            allowAgentAcquisition: false,
+            networkEnabled: false,
+            agentAssignmentExpiresAt: null,
+          },
+        }
+      ),
+      Partnership.updateMany(
+        { project: { $in: expiredIds }, status: 'pending' },
         {
           $set: {
             status: 'rejected',
@@ -42,9 +52,12 @@ async function checkAndExpireAgentAssignments() {
             rejectedAt: now,
           },
         }
-      ).catch(() => {});
+      ).catch(() => {}),
+    ]);
 
-      // Notify builder/owner in real-time
+    memoryCache.clear('properties');
+    for (const prop of expiredProperties) {
+      memoryCache.del(`property:${prop._id}`);
       const ownerId = prop.builder || prop.user;
       if (ownerId) {
         emitToUser(String(ownerId), SOCKET_EVENTS.PROPERTIES, {

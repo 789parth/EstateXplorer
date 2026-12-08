@@ -10,6 +10,7 @@
 class RedisCacheService {
   constructor() {
     this.memoryCache = new Map();
+    this.maxMemoryItems = 5000;
     this.redisClient = null;
     this.isRedisConnected = false;
     this.defaultTtlSec = 24 * 60 * 60; // 24 hours default TTL
@@ -132,7 +133,12 @@ class RedisCacheService {
     const cleanDomain = domain.toLowerCase().trim();
     const ttl = ttlSeconds || this.defaultTtlSec;
 
-    // 1. Set in Tier 1 memory cache
+    // 1. Set in Tier 1 memory cache with bounded LRU eviction
+    if (this.memoryCache.has(cleanDomain)) {
+      this.memoryCache.delete(cleanDomain);
+    } else if (this.memoryCache.size >= this.maxMemoryItems) {
+      this.memoryCache.delete(this.memoryCache.keys().next().value);
+    }
     this.memoryCache.set(cleanDomain, {
       data: riskData,
       expiresAt: Date.now() + ttl * 1000,

@@ -16,6 +16,8 @@ function getCachedMediaMeta(key) {
     mediaMetaCache.delete(key);
     return null;
   }
+  mediaMetaCache.delete(key);
+  mediaMetaCache.set(key, item);
   return item.data;
 }
 
@@ -182,34 +184,35 @@ const streamFileFromGridFS = async (req, res, idOrFilename) => {
 const migrateLocalUploadsToAtlas = async () => {
   try {
     const localUploadDir = path.join(__dirname, '../uploads');
-    if (!fs.existsSync(localUploadDir)) return;
+    try {
+      await fs.promises.access(localUploadDir);
+    } catch {
+      return;
+    }
 
-    const files = fs.readdirSync(localUploadDir);
+    const files = await fs.promises.readdir(localUploadDir);
     if (files.length === 0) return;
 
     const bucket = getMediaBucket();
 
     for (const filename of files) {
       const filePath = path.join(localUploadDir, filename);
-      const stats = fs.statSync(filePath);
+      const stats = await fs.promises.stat(filePath);
       if (!stats.isFile()) continue;
 
       // Check if already in MongoDB Atlas GridFS
-      const existing = await bucket.find({ filename }).toArray();
+      const existing = await bucket.find({ filename }).limit(1).toArray();
       if (existing && existing.length > 0) {
         // Already stored in MongoDB Atlas, remove local file
-        try {
-          fs.unlinkSync(filePath);
-        } catch (e) {}
+        await fs.promises.unlink(filePath).catch(() => {});
         continue;
       }
 
-      // Read and upload to Atlas
+      // Stream directly from disk to Atlas GridFS without buffering entire file in RAM
       const ext = path.extname(filename).toLowerCase();
       const isVideo = /mp4|webm|ogg|mov|m4v|avi|mkv/.test(ext);
       const mimetype = isVideo ? 'video/mp4' : (ext === '.png' ? 'image/png' : 'image/jpeg');
 
-      const fileBuffer = fs.readFileSync(filePath);
       const uploadStream = bucket.openUploadStream(filename, {
         contentType: mimetype,
         metadata: {
@@ -220,17 +223,16 @@ const migrateLocalUploadsToAtlas = async () => {
         },
       });
 
-      const readable = Readable.from(fileBuffer);
+      const readable = fs.createReadStream(filePath);
       await new Promise((resolve, reject) => {
+        readable.on('error', reject);
         readable.pipe(uploadStream).on('finish', resolve).on('error', reject);
       });
 
       console.log(`[Atlas Storage] Migrated local file ${filename} to MongoDB Atlas GridFS`);
 
       // Remove local copy after successful cloud migration
-      try {
-        fs.unlinkSync(filePath);
-      } catch (e) {}
+      await fs.promises.unlink(filePath).catch(() => {});
     }
 
     console.log('[Atlas Storage] All media now securely stored in MongoDB Atlas Cloud Database.');

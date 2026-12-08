@@ -26,6 +26,14 @@ const userSockets = new Map();
  * Initialise Socket.io on the HTTP server.
  * Call once from server.js after the http server is created.
  */
+const staticAllowedOrigins = new Set([
+  ...[process.env.CLIENT_URL, ...(process.env.CORS_ALLOWED_ORIGINS || '').split(',')]
+    .map((value) => value?.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+  'http://localhost:5173',
+  'http://localhost:3000',
+]);
+
 function initSocket(httpServer) {
   const { Server } = require('socket.io');
 
@@ -33,13 +41,9 @@ function initSocket(httpServer) {
     cors: {
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        const allowedOrigins = [process.env.CLIENT_URL, ...(process.env.CORS_ALLOWED_ORIGINS || '').split(',')]
-          .map((value) => value?.trim().replace(/\/+$/, ''))
-          .filter(Boolean);
-        allowedOrigins.push('http://localhost:5173', 'http://localhost:3000');
-
         const cleanOrigin = origin.trim().replace(/\/+$/, '');
-        const isAllowed = allowedOrigins.includes(cleanOrigin) ||
+        const isAllowed =
+          staticAllowedOrigins.has(cleanOrigin) ||
           cleanOrigin.endsWith('.vercel.app') ||
           cleanOrigin.endsWith('.onrender.com');
 

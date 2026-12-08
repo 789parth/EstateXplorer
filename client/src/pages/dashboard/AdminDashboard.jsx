@@ -146,7 +146,7 @@ const AdminDashboard = () => {
       if (!isBackground) setLoadingProperties(true);
       const res = await getProperties({}, { useCache: false });
       const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      setPropertiesList(list);
+      setPropertiesList((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(list) ? prev : list));
     } catch (err) {
       console.error('Failed to load properties for admin moderation:', err);
     } finally {
@@ -161,7 +161,7 @@ const AdminDashboard = () => {
       }
       const res = await getRoleRequestsApi(filterStatus === 'ALL' ? '' : filterStatus);
       if (res.success && Array.isArray(res.data)) {
-        setRequests(res.data);
+        setRequests((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (err) {
       console.error('Failed to load role requests:', err);
@@ -179,7 +179,7 @@ const AdminDashboard = () => {
       const ro = kycRoleFilter === 'all' ? '' : kycRoleFilter;
       const res = await getKycRequestsApi(st, ro);
       if (res.success && Array.isArray(res.data)) {
-        setKycRequests(res.data);
+        setKycRequests((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (err) {
       console.error('Failed to load KYC requests:', err);
@@ -237,7 +237,7 @@ const AdminDashboard = () => {
       }
       const res = await getAdminUsersApi(userSearch);
       if (res.success && Array.isArray(res.data)) {
-        setUsersList(res.data);
+        setUsersList((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (err) {
       console.error('Failed to load users:', err);
@@ -257,7 +257,7 @@ const AdminDashboard = () => {
       if (res.success && Array.isArray(res.data)) {
         // Exclude any inquiries that have been replied to so they never display
         const activeContacts = res.data.filter((c) => !c.replyMessage && !c.repliedAt);
-        setContactsList(activeContacts);
+        setContactsList((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(activeContacts) ? prev : activeContacts));
       }
     } catch (err) {
       console.error('Failed to load contact inquiries:', err);

@@ -95,19 +95,20 @@ exports.register = async (req, res, next) => {
       );
     }
 
-    // Check if email already exists — fetch only _id (minimal projection)
-    const userExists = await User.findOne({ email: normalizedEmail }).select('_id').lean();
-    if (userExists) {
-      return next(new AppError('Email is already registered. Please log in.', 400));
-    }
-
-    // Check if mobile number already exists (strictly 1 account per mobile number)
+    // Check if email and mobile number already exist in parallel — fetch only _id (minimal projection)
     const normalizedPhone = normalizePhoneNumber(phone);
     if (!normalizedPhone) {
       return next(new AppError('Mobile number is required for registration.', 400));
     }
     const cleanPhoneDigits = String(normalizedPhone).replace(/\D/g, '').slice(-10);
-    const phoneExists = await User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean();
+
+    const [userExists, phoneExists] = await Promise.all([
+      User.findOne({ email: normalizedEmail }).select('_id').lean(),
+      User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean(),
+    ]);
+    if (userExists) {
+      return next(new AppError('Email is already registered. Please log in.', 400));
+    }
     if (phoneExists) {
       return next(new AppError('Mobile number is already registered. Please log in or use a different mobile number.', 400));
     }
@@ -206,13 +207,7 @@ exports.sendRegistrationOTP = async (req, res, next) => {
       });
     }
 
-    // Check if email already registered — fetch only _id (minimal projection)
-    const userExists = await User.findOne({ email: normalizedEmail }).select('_id').lean();
-    if (userExists) {
-      return next(new AppError('Email is already registered. Please sign in.', 400));
-    }
-
-    // Check if mobile number already exists (strictly 1 account per mobile number)
+    // Check if mobile number is valid before parallel DB checks
     if (!phone) {
       return next(new AppError('Mobile number is required for registration.', 400));
     }
@@ -220,7 +215,14 @@ exports.sendRegistrationOTP = async (req, res, next) => {
     if (cleanPhoneDigits.length < 10) {
       return next(new AppError('Please provide a valid 10-digit mobile number.', 400));
     }
-    const phoneExists = await User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean();
+
+    const [userExists, phoneExists] = await Promise.all([
+      User.findOne({ email: normalizedEmail }).select('_id').lean(),
+      User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean(),
+    ]);
+    if (userExists) {
+      return next(new AppError('Email is already registered. Please sign in.', 400));
+    }
     if (phoneExists) {
       return next(new AppError('Mobile number is already registered. Please sign in or use a different mobile number.', 400));
     }
@@ -310,31 +312,30 @@ exports.verifyRegistrationOTP = async (req, res, next) => {
       return next(new AppError('Please provide a valid email address', 400));
     }
 
-    // Double-check existing user by email — fetch only _id
-    const existingUser = await User.findOne({ email: normalizedEmail }).select('_id').lean();
-    if (existingUser) {
-      return next(new AppError('An account with this email already exists. Please log in.', 400));
-    }
-
-    // Double-check existing user by mobile number — fetch only _id
+    // Double-check existing user by email and mobile number + verify OTP in parallel
     const normalizedPhone = normalizePhoneNumber(phone);
     if (!normalizedPhone) {
       return next(new AppError('Mobile number is required for registration.', 400));
     }
     const cleanPhoneDigits = String(normalizedPhone).replace(/\D/g, '').slice(-10);
-    const phoneExists = await User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean();
+
+    const [existingUser, phoneExists, otpRecord] = await Promise.all([
+      User.findOne({ email: normalizedEmail }).select('_id').lean(),
+      User.findOne({ phone: new RegExp(`${cleanPhoneDigits}$`) }).select('_id').lean(),
+      OTP.findOne({
+        email: normalizedEmail,
+        code: hashOtp(normalizedEmail, 'email_verify', otpInput),
+        purpose: 'email_verify',
+        expiresAt: { $gt: new Date() },
+      }).select('_id').lean(),
+    ]);
+
+    if (existingUser) {
+      return next(new AppError('An account with this email already exists. Please log in.', 400));
+    }
     if (phoneExists) {
       return next(new AppError('An account with this mobile number already exists. Please log in.', 400));
     }
-
-    // Verify OTP record
-    const otpRecord = await OTP.findOne({
-      email: normalizedEmail,
-      code: hashOtp(normalizedEmail, 'email_verify', otpInput),
-      purpose: 'email_verify',
-      expiresAt: { $gt: new Date() },
-    });
-
     if (!otpRecord) {
       return next(new AppError('Invalid or expired verification code. Please request a new one.', 400));
     }
@@ -442,11 +443,16 @@ exports.login = async (req, res, next) => {
     }
 
     // Ensure user has access to all standard portal roles (buyer, builder, agent, owner)
+    let needsRoleSave = false;
     if (!user.roles || !Array.isArray(user.roles) || user.roles.length === 0) {
       user.roles = ['buyer', 'builder', 'agent', 'owner'];
+      needsRoleSave = true;
     } else {
       ['buyer', 'builder', 'agent', 'owner'].forEach((r) => {
-        if (!user.roles.includes(r)) user.roles.push(r);
+        if (!user.roles.includes(r)) {
+          user.roles.push(r);
+          needsRoleSave = true;
+        }
       });
     }
 
@@ -463,20 +469,20 @@ exports.login = async (req, res, next) => {
 
     // Role selection during login (buyer, builder, agent, owner only)
     if (role && ['buyer', 'builder', 'agent', 'owner'].includes(role)) {
-      // Ensure user.roles has the role
-      if (!user.roles || !Array.isArray(user.roles)) {
-        user.roles = ['buyer', 'builder', 'agent', 'owner'];
-      } else if (!user.roles.includes(role)) {
-        user.roles.push(role);
+      if (user.role !== role) {
+        user.role = role;
+        needsRoleSave = true;
       }
-      user.role = role;
-      await user.save();
     } else if (role === 'admin') {
       return res.status(403).json({
         success: false,
         isAdminAccount: true,
         message: 'The user is invalid. These credentials are not valid.',
       });
+    }
+
+    if (needsRoleSave) {
+      await user.save();
     }
 
     // Two-Factor Authentication Check
@@ -573,7 +579,7 @@ exports.refresh = async (req, res, next) => {
       return next(new AppError('Invalid or expired refresh token', 401));
     }
 
-    const user = await User.findById(decoded.id);
+    const user = await User.findById(decoded.id).lean();
     if (!user) {
       return next(new AppError('User no longer exists', 401));
     }
@@ -585,8 +591,7 @@ exports.refresh = async (req, res, next) => {
     const approvedRoles = user.roles && Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : ['buyer'];
     const activeRole = approvedRoles.includes(user.role) ? user.role : 'buyer';
     if (user.role !== activeRole) {
-      user.role = activeRole;
-      await user.save();
+      User.updateOne({ _id: user._id }, { $set: { role: activeRole } }).catch(() => {});
     }
 
     const accessToken = generateAccessToken(user);
@@ -701,7 +706,7 @@ exports.forgotPassword = async (req, res, next) => {
       });
     }
 
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).select('email').lean();
 
     if (!user) {
       // Return generic response without revealing whether an account exists
@@ -779,7 +784,7 @@ exports.verifyOTP = async (req, res, next) => {
       code: hashOtp(normalizedEmail, 'password_reset', otp),
       purpose: 'password_reset',
       expiresAt: { $gt: new Date() },
-    });
+    }).select('_id').lean();
 
     if (!otpRecord) {
       return next(new AppError('Invalid or expired OTP', 400));
@@ -794,16 +799,16 @@ exports.verifyOTP = async (req, res, next) => {
 
     const resetPasswordExpire = Date.now() + 10 * 60 * 1000; // 10 mins
 
-    await User.findOneAndUpdate(
-      { email: normalizedEmail },
-      {
-        resetPasswordToken,
-        resetPasswordExpire,
-      }
-    );
-
-    // Delete used OTP
-    await OTP.findByIdAndDelete(otpRecord._id);
+    await Promise.all([
+      User.findOneAndUpdate(
+        { email: normalizedEmail },
+        {
+          resetPasswordToken,
+          resetPasswordExpire,
+        }
+      ),
+      OTP.findByIdAndDelete(otpRecord._id),
+    ]);
 
     res.status(200).json({
       success: true,
@@ -840,7 +845,7 @@ exports.resetPassword = async (req, res, next) => {
         code: hashOtp(normalizedEmail, 'password_reset', code),
         purpose: 'password_reset',
         expiresAt: { $gt: new Date() },
-      });
+      }).select('_id').lean();
 
       if (!otpRecord) {
         return next(new AppError('Invalid or expired OTP code', 400));
@@ -854,10 +859,7 @@ exports.resetPassword = async (req, res, next) => {
       user.password = newPass;
       user.resetPasswordToken = undefined;
       user.resetPasswordExpire = undefined;
-      await user.save();
-
-      // Delete used OTP
-      await OTP.findByIdAndDelete(otpRecord._id);
+      await Promise.all([user.save(), OTP.findByIdAndDelete(otpRecord._id)]);
 
       return sendTokenResponse(user, 200, res, 'Password reset successfully! You are now logged in.');
     }
@@ -1251,12 +1253,13 @@ exports.googleAuth = async (req, res, next) => {
         return next(new AppError('Please enter a valid 10-digit mobile number.', 400));
       }
 
-      const phoneExists = await User.findOne({ phone: new RegExp(`${cleanPhone}$`) }).select('_id').lean();
+      const [phoneExists, emailExists] = await Promise.all([
+        User.findOne({ phone: new RegExp(`${cleanPhone}$`) }).select('_id').lean(),
+        User.findOne({ email: normalizedEmail }).select('_id').lean(),
+      ]);
       if (phoneExists) {
         return next(new AppError('This mobile number is already registered. Please log in or use a different mobile number.', 400));
       }
-
-      const emailExists = await User.findOne({ email: normalizedEmail }).select('_id').lean();
       if (emailExists) {
         return res.status(400).json({
           success: false,
@@ -1386,7 +1389,7 @@ exports.requestRole = async (req, res, next) => {
 // @access  Private
 exports.getMyRoleRequests = async (req, res, next) => {
   try {
-    const requests = await RoleRequest.find({ userId: req.user.id }).sort({ requestedAt: -1 });
+    const requests = await RoleRequest.find({ userId: req.user.id }).sort({ requestedAt: -1 }).lean();
     res.status(200).json({
       success: true,
       count: requests.length,
@@ -1498,7 +1501,7 @@ exports.verify2FALogin = async (req, res, next) => {
       code: hashOtp(normalizedEmail, 'two_factor', code),
       purpose: 'two_factor',
       expiresAt: { $gt: new Date() },
-    });
+    }).select('_id').lean();
 
     if (!otpRecord) {
       return next(new AppError('Invalid or expired verification code', 400));
@@ -1513,12 +1516,12 @@ exports.verify2FALogin = async (req, res, next) => {
       return next(new AppError(user.blockedReason || 'Your account access has been suspended.', 403));
     }
 
+    const tasks = [OTP.findByIdAndDelete(otpRecord._id)];
     if (role && user.roles && user.roles.includes(role)) {
       user.role = role;
-      await user.save();
+      tasks.push(user.save());
     }
-
-    await OTP.findByIdAndDelete(otpRecord._id);
+    await Promise.all(tasks);
 
     sendTokenResponse(user, 200, res, 'Two-factor verification successful. Logged in.');
   } catch (error) {
@@ -1538,7 +1541,7 @@ exports.resend2FA = async (req, res, next) => {
       return next(new AppError('Please provide a valid email', 400));
     }
 
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).select('email name twoFactorEnabled').lean();
     if (!user || !user.twoFactorEnabled) {
       return next(new AppError('Two-factor authentication is not enabled for this account', 400));
     }
@@ -1589,7 +1592,7 @@ exports.resend2FA = async (req, res, next) => {
 // @access  Private
 exports.toggleTwoFactor = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('twoFactorEnabled');
     if (!user) {
       return next(new AppError('User not found', 404));
     }
@@ -1615,7 +1618,7 @@ exports.toggleTwoFactor = async (req, res, next) => {
 // @access  Private
 exports.sendVerifyEmailOTP = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('email name isVerified').lean();
     if (!user) {
       return next(new AppError('User not found', 404));
     }
@@ -1683,7 +1686,7 @@ exports.verifyEmail = async (req, res, next) => {
       return next(new AppError('Please provide the 6-digit verification code', 400));
     }
 
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('email isVerified');
     if (!user) {
       return next(new AppError('User not found', 404));
     }
@@ -1693,16 +1696,14 @@ exports.verifyEmail = async (req, res, next) => {
       code: hashOtp(user.email, 'email_verify', code),
       purpose: 'email_verify',
       expiresAt: { $gt: new Date() },
-    });
+    }).select('_id').lean();
 
     if (!otpRecord) {
       return next(new AppError('Invalid or expired verification code', 400));
     }
 
     user.isVerified = true;
-    await user.save();
-
-    await OTP.findByIdAndDelete(otpRecord._id);
+    await Promise.all([user.save(), OTP.findByIdAndDelete(otpRecord._id)]);
 
     res.status(200).json({
       success: true,
@@ -1721,7 +1722,7 @@ exports.verifyEmail = async (req, res, next) => {
 // @access  Private
 exports.sendPhoneVerificationOTP = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('phone').lean();
     if (!user) {
       return next(new AppError('User not found', 404));
     }
@@ -1843,12 +1844,19 @@ exports.adminLogin = async (req, res, next) => {
       );
     }
 
-    // Set active role strictly to admin
-    user.role = 'admin';
+    // Set active role strictly to admin (only write if changed)
+    let needsAdminSave = false;
+    if (user.role !== 'admin') {
+      user.role = 'admin';
+      needsAdminSave = true;
+    }
     if (!user.roles.includes('admin')) {
       user.roles.push('admin');
+      needsAdminSave = true;
     }
-    await user.save();
+    if (needsAdminSave) {
+      await user.save();
+    }
 
     // Two-Factor Authentication Check for Admin
     if (user.twoFactorEnabled) {

@@ -6,19 +6,16 @@ const partnershipSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'Builder reference is required'],
-      index: true,
     },
     agent: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'Agent reference is required'],
-      index: true,
     },
     project: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Property',
       required: [true, 'Project reference is required'],
-      index: true,
     },
     status: {
       type: String,
@@ -104,7 +101,9 @@ const partnershipSchema = new mongoose.Schema(
 // One agent can have only ONE partnership record per project
 partnershipSchema.index({ agent: 1, project: 1 }, { unique: true });
 partnershipSchema.index({ builder: 1, status: 1 });
+partnershipSchema.index({ builder: 1, createdAt: -1 });
 partnershipSchema.index({ agent: 1, status: 1 });
+partnershipSchema.index({ agent: 1, createdAt: -1 });
 partnershipSchema.index({ project: 1, status: 1 });
 
 module.exports = mongoose.model('Partnership', partnershipSchema);

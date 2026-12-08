@@ -13,6 +13,19 @@ const ipHistory = new Map();
 const subnetHistory = new Map();
 const domainHistory = new Map();
 const emailHashHistory = new Map();
+const MAX_HISTORY_KEYS = 10000;
+
+function setBoundedHistory(historyMap, key, timestamps) {
+  if (timestamps.length === 0) {
+    historyMap.delete(key);
+    return;
+  }
+  if (!historyMap.has(key) && historyMap.size >= MAX_HISTORY_KEYS) {
+    const oldestKey = historyMap.keys().next().value;
+    historyMap.delete(oldestKey);
+  }
+  historyMap.set(key, timestamps);
+}
 
 // Configurable velocity thresholds
 const LIMITS = {
@@ -52,15 +65,29 @@ function getSubnet(ip) {
 }
 
 /**
- * Filters timestamps within a sliding window in ms and prunes older entries.
+ * Prunes timestamps older than maxWindowMs from a history map and returns the active array.
  */
-function getCountsInWindow(historyMap, key, windowMs, now) {
-  if (!key) return 0;
-  let timestamps = historyMap.get(key) || [];
+function pruneWindow(historyMap, key, maxWindowMs, now) {
+  if (!key) return [];
+  const timestamps = historyMap.get(key);
+  if (!timestamps || timestamps.length === 0) return [];
+  const cutoff = now - maxWindowMs;
+  const pruned = timestamps.filter((t) => t > cutoff);
+  setBoundedHistory(historyMap, key, pruned);
+  return pruned;
+}
+
+/**
+ * Counts timestamps within windowMs without mutating away older timestamps needed by longer windows.
+ */
+function countWithin(timestamps, windowMs, now) {
+  if (!timestamps || timestamps.length === 0) return 0;
   const cutoff = now - windowMs;
-  timestamps = timestamps.filter((t) => t > cutoff);
-  historyMap.set(key, timestamps);
-  return timestamps.length;
+  let count = 0;
+  for (let i = 0; i < timestamps.length; i++) {
+    if (timestamps[i] > cutoff) count++;
+  }
+  return count;
 }
 
 /**
@@ -70,24 +97,24 @@ function recordAttempt({ ip, domain, emailHash }, now = Date.now()) {
   if (ip) {
     const list = ipHistory.get(ip) || [];
     list.push(now);
-    ipHistory.set(ip, list);
+    setBoundedHistory(ipHistory, ip, list);
 
     const subnet = getSubnet(ip);
     const subList = subnetHistory.get(subnet) || [];
     subList.push(now);
-    subnetHistory.set(subnet, subList);
+    setBoundedHistory(subnetHistory, subnet, subList);
   }
 
   if (domain) {
     const list = domainHistory.get(domain) || [];
     list.push(now);
-    domainHistory.set(domain, list);
+    setBoundedHistory(domainHistory, domain, list);
   }
 
   if (emailHash) {
     const list = emailHashHistory.get(emailHash) || [];
     list.push(now);
-    emailHashHistory.set(emailHash, list);
+    setBoundedHistory(emailHashHistory, emailHash, list);
   }
 }
 
@@ -108,10 +135,11 @@ function checkVelocity({ ip, domain, emailHash, isAllowlisted = false }) {
   let isRateLimited = false;
   const reasons = [];
 
-  // 1. IP checks
-  const ip1m = getCountsInWindow(ipHistory, ip, 60 * 1000, now);
-  const ip5m = getCountsInWindow(ipHistory, ip, 5 * 60 * 1000, now);
-  const ip1h = getCountsInWindow(ipHistory, ip, 60 * 60 * 1000, now);
+  // 1. IP checks (prune against max 1h window once, then count 1m / 5m / 1h)
+  const ipTimestamps = pruneWindow(ipHistory, ip, 60 * 60 * 1000, now);
+  const ip1m = countWithin(ipTimestamps, 60 * 1000, now);
+  const ip5m = countWithin(ipTimestamps, 5 * 60 * 1000, now);
+  const ip1h = ipTimestamps.length;
 
   if (ip1m >= LIMITS.ip['1m']) {
     velocityRisk += 40;
@@ -129,7 +157,8 @@ function checkVelocity({ ip, domain, emailHash, isAllowlisted = false }) {
 
   // 2. Subnet checks
   const subnet = getSubnet(ip);
-  const sub5m = getCountsInWindow(subnetHistory, subnet, 5 * 60 * 1000, now);
+  const subTimestamps = pruneWindow(subnetHistory, subnet, 5 * 60 * 1000, now);
+  const sub5m = subTimestamps.length;
   if (sub5m >= LIMITS.subnet['5m']) {
     velocityRisk += 30;
     reasons.push(`subnet_velocity_5m_${sub5m}`);
@@ -139,8 +168,9 @@ function checkVelocity({ ip, domain, emailHash, isAllowlisted = false }) {
   let dom5m = 0;
   let dom1h = 0;
   if (!isAllowlisted && domain) {
-    dom5m = getCountsInWindow(domainHistory, domain, 5 * 60 * 1000, now);
-    dom1h = getCountsInWindow(domainHistory, domain, 60 * 60 * 1000, now);
+    const domTimestamps = pruneWindow(domainHistory, domain, 60 * 60 * 1000, now);
+    dom5m = countWithin(domTimestamps, 5 * 60 * 1000, now);
+    dom1h = domTimestamps.length;
 
     if (dom5m >= LIMITS.domain['5m']) {
       velocityRisk += 60;
@@ -154,7 +184,8 @@ function checkVelocity({ ip, domain, emailHash, isAllowlisted = false }) {
   }
 
   // 4. Single email repeated check
-  const email15m = getCountsInWindow(emailHashHistory, emailHash, 15 * 60 * 1000, now);
+  const emailTimestamps = pruneWindow(emailHashHistory, emailHash, 15 * 60 * 1000, now);
+  const email15m = emailTimestamps.length;
   if (email15m >= LIMITS.emailHash['15m']) {
     velocityRisk += 35;
     reasons.push(`email_repeat_${email15m}`);

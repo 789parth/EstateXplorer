@@ -44,32 +44,41 @@ let cachedConfig = {
   failMode: (process.env.DISPOSABLE_EMAIL_FAIL_MODE || 'allow').toLowerCase(),
 };
 let lastConfigSync = 0;
+let configSyncPromise = null;
 
 /**
- * Syncs active security configuration from database.
+ * Syncs active security configuration from database (deduplicated).
  */
 async function syncSecurityConfig() {
-  try {
-    if (mongoose.connection.readyState !== 1) {
-      lastConfigSync = Date.now();
-      return;
-    }
+  if (configSyncPromise) return configSyncPromise;
 
-    const doc = await SecurityConfig.findOne({ key: 'default_security_policy' }).lean();
-    if (doc) {
-      cachedConfig = {
-        mode: doc.mode || 'NORMAL',
-        riskThresholds: doc.riskThresholds || cachedConfig.riskThresholds,
-        botProtectionEnabled: doc.botProtectionEnabled ?? true,
-        dnsValidationEnabled: doc.dnsValidationEnabled ?? true,
-        externalProvidersEnabled: doc.externalProvidersEnabled ?? true,
-        failMode: doc.failMode || (process.env.DISPOSABLE_EMAIL_FAIL_MODE || 'allow').toLowerCase(),
-      };
+  configSyncPromise = (async () => {
+    try {
+      if (mongoose.connection.readyState !== 1) {
+        lastConfigSync = Date.now();
+        return;
+      }
+
+      const doc = await SecurityConfig.findOne({ key: 'default_security_policy' }).lean();
+      if (doc) {
+        cachedConfig = {
+          mode: doc.mode || 'NORMAL',
+          riskThresholds: doc.riskThresholds || cachedConfig.riskThresholds,
+          botProtectionEnabled: doc.botProtectionEnabled ?? true,
+          dnsValidationEnabled: doc.dnsValidationEnabled ?? true,
+          externalProvidersEnabled: doc.externalProvidersEnabled ?? true,
+          failMode: doc.failMode || (process.env.DISPOSABLE_EMAIL_FAIL_MODE || 'allow').toLowerCase(),
+        };
+      }
+      lastConfigSync = Date.now();
+    } catch (e) {
+      // Keep in-memory config during tests or DB reconnect
+    } finally {
+      configSyncPromise = null;
     }
-    lastConfigSync = Date.now();
-  } catch (e) {
-    // Keep in-memory config during tests or DB reconnect
-  }
+  })();
+
+  return configSyncPromise;
 }
 
 /**
@@ -362,50 +371,42 @@ async function evaluateRegistrationRisk({
     };
   }
 
-  // 8. MX Routing Infrastructure Provider (detects mail routed to disposable services)
-  const mxRes = await mxInfrastructureProvider.evaluate({ domain, mxRecords: dnsRes.mxRecords || [] });
-
-  // 9. External Threat Intelligence Provider
-  let externalRes = null;
+  // 8-11. Run independent MX heuristics, external threat intel, domain reputation, and 4-provider validation in parallel
   const apiUrl = process.env.DISPOSABLE_EMAIL_API_URL || process.env.EXTERNAL_EMAIL_RISK_API_URL;
   const hasMock = typeof externalPrimaryProvider.mockHandler === 'function';
+  const shouldRunExternal = cachedConfig.externalProvidersEnabled && (apiUrl || hasMock);
 
-  if (cachedConfig.externalProvidersEnabled && (apiUrl || hasMock)) {
-    externalRes = await externalPrimaryProvider.evaluate({ normalizedEmail, domain });
-    if (externalRes.reason === 'external_api_failure_blocked') {
-      const latencyMs = Date.now() - startTime;
-      return {
-        isDisposable: true,
-        decision: 'BLOCK',
-        reasonCode: 'external_api_failure_blocked',
-        publicMessage: 'Access Blocked: Temporary or disposable email addresses are not permitted. Please use a valid email address from a supported provider.',
-        riskScore: 100,
-        riskTier: 'CRITICAL',
-        domain,
-        normalizedEmail,
-        emailHash,
-        isRoleAccount,
-        latencyMs,
-        classification: 'SUSPICIOUS',
-        breakdown: { failMode: 'block', externalError: true },
-      };
-    }
-  }
-
-  // 10. Domain Reputation Heuristics
-  const domainRepRes = await domainReputationProvider.evaluate({ normalizedEmail, domain });
-
-  // 11. Parallel 4-Provider Validation (ZeroBounce, Kickbox, SendGrid, BriteVerify)
-  let enterpriseResults = [];
-  try {
-    enterpriseResults = await executeParallelValidation({
+  const [mxRes, externalRes, domainRepRes, enterpriseResults] = await Promise.all([
+    mxInfrastructureProvider.evaluate({ domain, mxRecords: dnsRes.mxRecords || [] }),
+    shouldRunExternal
+      ? externalPrimaryProvider.evaluate({ normalizedEmail, domain })
+      : Promise.resolve(null),
+    domainReputationProvider.evaluate({ normalizedEmail, domain }),
+    executeParallelValidation({
       email,
       domain,
       normalizedEmail,
       ip,
-    });
-  } catch (err) {
-    // Isolated provider failure does not crash the system
+    }).catch(() => []),
+  ]);
+
+  if (externalRes && externalRes.reason === 'external_api_failure_blocked') {
+    const latencyMs = Date.now() - startTime;
+    return {
+      isDisposable: true,
+      decision: 'BLOCK',
+      reasonCode: 'external_api_failure_blocked',
+      publicMessage: 'Access Blocked: Temporary or disposable email addresses are not permitted. Please use a valid email address from a supported provider.',
+      riskScore: 100,
+      riskTier: 'CRITICAL',
+      domain,
+      normalizedEmail,
+      emailHash,
+      isRoleAccount,
+      latencyMs,
+      classification: 'SUSPICIOUS',
+      breakdown: { failMode: 'block', externalError: true },
+    };
   }
 
   const allProviderResults = [...enterpriseResults];

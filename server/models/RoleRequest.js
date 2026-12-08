@@ -6,14 +6,12 @@ const roleRequestSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'User ID is required'],
-      index: true,
     },
     email: {
       type: String,
       required: [true, 'Email is required'],
       lowercase: true,
       trim: true,
-      index: true,
     },
     currentRole: {
       type: String,
@@ -30,7 +28,6 @@ const roleRequestSchema = new mongoose.Schema(
       type: String,
       enum: ['PENDING', 'APPROVED', 'REJECTED', 'REVOKED', 'CANCELLED'],
       default: 'PENDING',
-      index: true,
     },
     requestedAt: {
       type: Date,

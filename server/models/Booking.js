@@ -6,7 +6,6 @@ const bookingSchema = new mongoose.Schema(
       type: String,
       unique: true,
       required: true,
-      index: true,
     },
     project: {
       type: mongoose.Schema.Types.ObjectId,

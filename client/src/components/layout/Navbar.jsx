@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import Button from '../common/Button';
 import MobileMenu from './MobileMenu';
@@ -13,26 +13,29 @@ const Navbar = ({ onOpenLogin, onOpenRegister, solid = false }) => {
   const pathname = location.pathname;
   const hash = location.hash;
 
-  const handleLoginClick = () => {
+  const handleLoginClick = useCallback(() => {
     if (onOpenLogin) {
       onOpenLogin();
     } else {
       navigate('/login');
     }
-  };
+  }, [onOpenLogin, navigate]);
 
-  const handleRegisterClick = () => {
+  const handleRegisterClick = useCallback(() => {
     if (onOpenRegister) {
       onOpenRegister();
     } else {
       navigate('/register');
     }
-  };
+  }, [onOpenRegister, navigate]);
 
-  const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [activeSection, setActiveSection] = useState('home');
+
+  const handleCloseMobileMenu = useCallback(() => {
+    setMobileMenuOpen(false);
+  }, []);
 
   useEffect(() => {
     if (pathname === '/') {
@@ -43,21 +46,6 @@ const Navbar = ({ onOpenLogin, onOpenRegister, solid = false }) => {
       } else {
         setActiveSection('home');
       }
-
-      let ticking = false;
-      const handleScroll = () => {
-        if (!ticking) {
-          window.requestAnimationFrame(() => {
-            const isScrolled = window.scrollY > 40;
-            setScrolled((prev) => (prev !== isScrolled ? isScrolled : prev));
-            ticking = false;
-          });
-          ticking = true;
-        }
-      };
-
-      window.addEventListener('scroll', handleScroll, { passive: true });
-      return () => window.removeEventListener('scroll', handleScroll);
     } else {
       if (pathname.startsWith('/listings') || pathname.startsWith('/property/')) {
         setActiveSection('properties');
@@ -72,8 +60,6 @@ const Navbar = ({ onOpenLogin, onOpenRegister, solid = false }) => {
       }
     }
   }, [pathname, hash]);
-
-  const isSolid = solid || scrolled || pathname !== '/';
 
   const isAdmin = user?.role === 'admin';
 
@@ -244,7 +230,7 @@ const Navbar = ({ onOpenLogin, onOpenRegister, solid = false }) => {
 
       <MobileMenu
         isOpen={mobileMenuOpen}
-        onClose={() => setMobileMenuOpen(false)}
+        onClose={handleCloseMobileMenu}
         activeSection={activeSection}
         onOpenLogin={handleLoginClick}
         onOpenRegister={handleRegisterClick}

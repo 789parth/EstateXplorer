@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Copy, Check, Share2, MapPin, Link2, ShieldCheck, Smartphone } from 'lucide-react';
 import { formatPrice, getPublicImageUrl } from '../../utils/formatters';
 
@@ -37,6 +37,13 @@ const FacebookIcon = ({ size = 18, className = '' }) => (
 
 const ShareModal = ({ isOpen, onClose, property }) => {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   if (!isOpen || !property) return null;
 
@@ -68,7 +75,8 @@ const ShareModal = ({ isOpen, onClose, property }) => {
         textArea.remove();
       }
       setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2500);
     } catch (err) {
       console.error('Failed to copy link:', err);
     }

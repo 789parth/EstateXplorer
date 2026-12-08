@@ -160,7 +160,9 @@ const OwnerDashboard = () => {
     try {
       if (!isBackground) setLoading(true);
       const res = await getMyProperties();
-      if (res.success) setProperties(res.data);
+      if (res.success) {
+        setProperties((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
+      }
     } catch (error) {
       console.error('Failed to fetch owner listings:', error);
     } finally {
@@ -172,7 +174,9 @@ const OwnerDashboard = () => {
     try {
       if (!isBackground) setInqLoading(true);
       const res = await getMyInquiries();
-      if (res.success) setInquiries(res.data);
+      if (res.success) {
+        setInquiries((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
+      }
     } catch (error) {
       console.error('Failed to fetch owner inquiries:', error);
     } finally {
@@ -185,7 +189,7 @@ const OwnerDashboard = () => {
       if (!isBackground) setPartnershipsLoading(true);
       const res = await getBuilderPartnerships();
       if (res.success && Array.isArray(res.data)) {
-        setPartnerships(res.data);
+        setPartnerships((prev) => (isBackground && JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data));
       }
     } catch (error) {
       console.error('Failed to fetch agent requests:', error);

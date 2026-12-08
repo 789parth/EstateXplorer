@@ -25,7 +25,6 @@ const securityAuditLogSchema = new mongoose.Schema(
         'RISK_ESCALATED',
         'ADMIN_OVERRIDE',
       ],
-      index: true,
     },
     emailHash: {
       type: String,
@@ -37,12 +36,10 @@ const securityAuditLogSchema = new mongoose.Schema(
       required: true,
       lowercase: true,
       trim: true,
-      index: true,
     },
     ip: {
       type: String,
       default: '',
-      index: true,
     },
     userAgent: {
       type: String,
@@ -52,7 +49,6 @@ const securityAuditLogSchema = new mongoose.Schema(
       type: String,
       required: true,
       enum: ['ALLOW', 'ALLOW_WITH_VERIFICATION', 'STEP_UP_CHALLENGE', 'TEMPORARY_REVIEW', 'BLOCK'],
-      index: true,
     },
     reasonCode: {
       type: String,
