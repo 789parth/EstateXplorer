@@ -81,9 +81,9 @@ const ExperienceSection = () => {
             variant="white"
             size="lg"
             className="inline-flex"
-            onClick={() => navigate('/listings')}
+            onClick={() => window.open('https://jatin1477.github.io/Walkthrough/', '_blank', 'noopener,noreferrer')}
           >
-            Explore All 3D Properties →
+            Explore 3D Environment →
           </Button>
         </div>
 
